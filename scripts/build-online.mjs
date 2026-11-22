@@ -188,7 +188,8 @@ const wasmFile = path.join(output, `${port.artifact}.wasm`);
 const glue = await readFile(loader, 'utf8');
 const exports = WebAssembly.Module.exports(new WebAssembly.Module(await readFile(wasmFile)));
 for (const symbol of ['enable', 'configure', 'metric', 'team_mode', 'follow_attack', 'auto_bomb',
-    'action_duration', 'input_delay', 'switch_weight', 'objectives', 'edges', 'danger', 'density']) {
+    'action_duration', 'input_delay', 'switch_weight', 'objectives', 'edges', 'danger', 'density',
+    ...(game === 'th12' ? ['ufo_mode'] : [])]) {
     const name = `eagler_ai_${symbol}`;
     const minified = glue.match(new RegExp(`Module\\["_${name}"\\]=wasmExports\\["([A-Za-z0-9_$]+)"\\]`))?.[1];
     if (!glue.includes(`_${name}`) || !exports.some(entry => entry.name === (minified ?? name) && entry.kind === 'function'))

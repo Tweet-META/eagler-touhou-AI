@@ -8,6 +8,8 @@ async function request(action='status',extra={}){
     if(!state?.ok)throw Error(state?.error||'运行包尚未连接');
     const s=state.settings;
     $('enabled').checked=s.enabled;$('strength').value=s.strength;$('team').value=String(s.team);
+    $('ufoSystem').hidden=!state.systems?.includes('ufo');
+    $('ufoMode').value=String(s.ufoMode??0);
     for(const input of document.querySelectorAll('input[type=range]')){
       input.value=s[input.id];
       document.querySelector(`output[for="${input.id}"]`).textContent=input.id==='switchWeight'?Number(input.value).toFixed(3):input.value;
@@ -19,6 +21,7 @@ async function request(action='status',extra={}){
 $('enabled').onchange=()=>request('enabled',{value:$('enabled').checked});
 $('strength').onchange=()=>request('preset',{value:$('strength').value});
 $('team').onchange=()=>request('team',{value:Number($('team').value)});
+$('ufoMode').onchange=()=>request('ufoMode',{value:Number($('ufoMode').value)});
 for(const input of document.querySelectorAll('input[type=range]'))
   input.oninput=()=>request('parameter',{key:input.id,value:Number(input.value)});
 request();setInterval(()=>request(),1000);

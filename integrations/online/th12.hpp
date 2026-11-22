@@ -3,8 +3,15 @@
 #include "Seat.hpp"
 #include "../game/GameState.hpp"
 #include "../game/LaserWorld.hpp"
+#include <limits>
 
 namespace eagler::ai::online {
+
+extern "C" EMSCRIPTEN_KEEPALIVE void eagler_ai_ufo_mode(int value) {
+    value = std::clamp(value, 0, 1);
+    if (aiSeat.ufoMode != value) aiSeat.reset();
+    aiSeat.ufoMode = value;
+}
 
 inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned captureFrame,
                         bool playing) {
@@ -90,8 +97,48 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
                           laser.length * (moving ? .8f : 1.f), width,
                           moving ? Vec2{laser.velocity.x, laser.velocity.y} : Vec2{});
             }
+            const auto& inventory = ufoManager.inventory;
+            const int desired = aiSeat.ufoMode == 1 && inventory.count == 2 &&
+                inventory.colors[0] == inventory.colors[1] &&
+                ufoManager.phase != ufo_system::Phase::Active ? inventory.colors[0] : 0;
+            const auto pickup = item_system::PlayerView::native(pilot.character, {world.player.position.x, world.player.position.y});
+            float nearestToken = std::numeric_limits<float>::infinity();
+            uint32_t selectedToken = 0;
+            for (size_t i = item_system::Manager::ordinaryCapacity;
+                 i < item_system::Manager::ordinaryCapacity + item_system::Manager::tokenCapacity; ++i) {
+                const auto& item = itemManager.entities[i];
+                if (item.state != item_system::State::Token || !desired) continue;
+                const int color = (item.type - 10) % 3 + 1;
+                const bool changing = item.type >= 13;
+                const float dx = item.position.x - world.player.position.x, dy = item.position.y - world.player.position.y;
+                const float distance = dx * dx + dy * dy;
+                // Nearby changing tokens pause their color clock. A distant
+                // target must retain its color across the decision window.
+                const bool freezesColor = std::abs(dx) + std::abs(item.velocity.x * rate) <= pickup.nearHalfWidth &&
+                    std::abs(dy) + std::abs(item.velocity.y * rate) <= pickup.nearHalfHeight;
+                const bool stable = !changing || freezesColor ||
+                    item.colorElapsed + rate * (aiSeat.settings.horizon + aiSeat.delay.frames() + aiSeat.settings.actionFrames) < 150;
+                if (color == desired && (desired != 2 || !changing) && stable && distance < nearestToken) {
+                    nearestToken = distance;
+                    selectedToken = item.id;
+                }
+            }
             for (const auto& item : itemManager.entities) {
                 if (item.state != item_system::State::Falling && item.state != item_system::State::Token) continue;
+                if (item.state == item_system::State::Token) {
+                    const Vec2 center{item.position.x, item.position.y};
+                    const Vec2 velocity{item.velocity.x * rate, item.velocity.y * rate};
+                    const int color = (item.type - 10) % 3 + 1;
+                    const bool changing = item.type >= 13;
+                    if (selectedToken && item.id == selectedToken) {
+                        out.systemGoal = center;
+                    } else {
+                        const bool waitForColor = desired && desired != 2 && changing && color != desired;
+                        const float half = waitForColor ? 61.f : std::max(pickup.pickupHalfWidth, pickup.pickupHalfHeight) + 2.f;
+                        out.avoidCollection(center, velocity, {half, half});
+                    }
+                    continue;
+                }
                 if (item.recipient >= 0 && unsigned(item.recipient) != seat) continue;
                 const float value = item.type == int(item_system::Kind::LargePower) ? 2.f :
                     item.type == int(item_system::Kind::Point) ? .5f : 1.f;

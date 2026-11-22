@@ -10,7 +10,7 @@ section{display:grid;grid-template-columns:minmax(0,800px) minmax(250px,1fr);gap
 iframe{width:100%;aspect-ratio:4/3;border:1px solid #53687b;background:#000}
 label{display:block;margin:12px 0}select,button{font:inherit;background:#243443;color:inherit;border:1px solid #53687b;border-radius:5px;padding:6px}
 button{cursor:pointer}input[type=range]{width:100%}a{color:#91c9fc}pre{white-space:pre-wrap;color:#a6d8c5}p{color:#a8b7c9}
-details{border:1px solid #354657;border-radius:6px;padding:10px;margin-top:18px}summary{cursor:pointer}
+details{border:1px solid #354657;border-radius:6px;padding:10px;margin-top:18px}summary{cursor:pointer}[hidden]{display:none!important}
 @media(max-width:900px){section{grid-template-columns:1fr}}
 </style>
 <main>
@@ -24,6 +24,8 @@ details{border:1px solid #354657;border-radius:6px;padding:10px;margin-top:18px}
 <pre id="status">选择作品与机体，点击开始。</pre>
 <label>AI 实力 <select id="strength"><option value="strong">强强（L混关实力）</option><option value="stronger">这么强？！（LNB实力）</option><option value="capable">有点强（H混关实力）</option><option value="clumsy">不太聪明的ai</option><option value="weak">弱弱？！</option></select></label>
 <label>配合方式 <select id="team"><option value="0">跟随队友</option><option value="1">分别压制</option></select></label>
+<label id="ufoSystem" hidden>系统 <select id="ufoMode"><option value="0">AI 不开碟</option><option value="1">按颜色开碟</option></select></label>
+<p id="ufoHint" hidden>仅在槽内有两枚同色碎片时补第三枚。红／绿可收同色变色碎片，蓝色只收固定蓝色。其余碎片避让。</p>
 <label><input id="enabled" type="checkbox" checked> AI 开启</label>
 <details><summary>高级选项</summary><div id="parameters"></div><label><input id="autoBomb" type="checkbox" checked> AI 无路时放雷</label><pre id="metrics"></pre></details>
 <p>方向键移动，Z 射击，Shift 低速，X 放雷，Esc 暂停。你控制 P1，AI 控制 P2。菜单与对话由你操作。</p>

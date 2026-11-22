@@ -7,7 +7,7 @@
     weak:{horizon:6,beam:2,duration:12,delay:2,switchWeight:2,pickup:6,attack:2,edge:0,danger:0,density:0}
   };
   const settings={enabled:false,strength:'strong',team:0,horizon:6,beam:2,duration:1,delay:0,
-    switchWeight:.025,pickup:3,attack:.2,edge:1,edgeDistance:80,danger:10,density:.1,autoBomb:true};
+    switchWeight:.025,pickup:3,attack:.2,edge:1,edgeDistance:80,danger:10,density:.1,autoBomb:true,ufoMode:0};
   let initialized=false,dirty=true;
   const runtime=()=>globalThis.__eaglerAiModule??globalThis.Module;
   const symbol=name=>{
@@ -33,13 +33,14 @@
     call('edges',settings.edge,settings.edgeDistance);
     call('danger',settings.danger);call('density',settings.density);
     call('auto_bomb',+settings.autoBomb);
+    call('ufo_mode',settings.ufoMode);
     call('enable',+settings.enabled);
     initialized=true;dirty=false;
   }
   function snapshot(){
     if(ready()&&initialized&&!dirty)settings.enabled=!!call('metric',0);
     const configuredSeat=runtime()?.eaglerOptions?.netplayPlayer;
-    return {ok:true,ready:ready(),settings:{...settings},active:ready()&&!!call('metric',1),
+    return {ok:true,ready:ready(),systems:typeof symbol('ufo_mode')==='function'?['ufo']:[],settings:{...settings},active:ready()&&!!call('metric',1),
       seat:Number.isInteger(configuredSeat)&&configuredSeat>=0?configuredSeat:ready()?call('metric',29):null,ms:ready()?call('metric',2):0,
       hazards:ready()?call('metric',4):0};
   }
@@ -52,6 +53,9 @@
     }else if(request.action==='team'){
       if(request.value!==0&&request.value!==1)return {ok:false,error:'未知配合方式'};
       settings.team=request.value;dirty=true;apply();
+    }else if(request.action==='ufoMode'){
+      if(!symbol('ufo_mode')||![0,1].includes(request.value))return {ok:false,error:'此运行包不支持飞碟系统设置'};
+      settings.ufoMode=request.value;dirty=true;apply();
     }else if(request.action==='autoBomb'){
       settings.autoBomb=!!request.value;dirty=true;apply();
     }else if(request.action==='parameter'){

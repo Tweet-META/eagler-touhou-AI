@@ -22,6 +22,7 @@ function selections() {
         });
     }
     $('partner').selectedIndex = game.shots;
+    $('ufoSystem').hidden=$('ufoHint').hidden=$('title').value!=='th12';
 }
 selections();
 $('title').onchange = selections;
@@ -35,6 +36,7 @@ function focusGame() {
 $('focus').onclick = focusGame;
 $('enabled').onchange = ()=>controls({action:'enabled',value:$('enabled').checked});
 $('team').onchange = ()=>controls({action:'team',value:+$('team').value});
+$('ufoMode').onchange = ()=>controls({action:'ufoMode',value:+$('ufoMode').value});
 $('strength').onchange = ()=>{controls({action:'preset',value:$('strength').value});syncParameters();};
 $('autoBomb').onchange = ()=>controls({action:'autoBomb',value:$('autoBomb').checked});
 const parameters = [
@@ -103,6 +105,7 @@ addEventListener('message',async event=>{
             resources,sharedResources:[],options:current.options});
         controls({action:'preset',value:$('strength').value});
         controls({action:'team',value:+$('team').value});
+        if(current.game==='th12')controls({action:'ufoMode',value:+$('ufoMode').value});
         controls({action:'enabled',value:$('enabled').checked});
         controls({action:'autoBomb',value:$('autoBomb').checked});
         await rpc('launch');

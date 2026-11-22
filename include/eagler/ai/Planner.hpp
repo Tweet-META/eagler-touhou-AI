@@ -53,6 +53,9 @@ struct World {
     std::size_t pickupCount=0;
     const AttackTarget* targets=nullptr;
     std::size_t targetCount=0;
+    // Collection exclusion zones remain active during player invulnerability.
+    const Hazard* collectionBarriers=nullptr;
+    std::size_t collectionBarrierCount=0;
     bool active=true;
     // The producer sets this when it cannot describe the full danger field.
     bool incomplete=false;
@@ -78,7 +81,7 @@ struct Settings {
 };
 enum ResultFlag : std::uint32_t {
     BudgetExhausted=1, IncompleteWorld=2, NoSafePath=4,
-    InvalidWorld=8, Inactive=16
+    InvalidWorld=8, Inactive=16, CollectionLimited=32
 };
 struct Statistics {
     std::uint32_t collisionTests=0, treeVisits=0, expanded=0, indexedHazards=0;

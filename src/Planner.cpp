@@ -185,10 +185,16 @@ Result Planner::decide(const World& w){
        ((w.committedAction&Left)&&(w.committedAction&Right))||
        ((w.committedAction&Up)&&(w.committedAction&Down))||
        p.position.x<b.left||p.position.x>b.right||p.position.y<b.top||p.position.y>b.bottom||
-       (w.hazardCount&&!w.hazards)||(w.pickupCount&&!w.pickups)||(w.targetCount&&!w.targets)){
+       (w.hazardCount&&!w.hazards)||(w.pickupCount&&!w.pickups)||(w.targetCount&&!w.targets)||
+       (w.collectionBarrierCount&&!w.collectionBarriers)||w.collectionBarrierCount>16){
         result.flags=InvalidWorld;previous_=0;return result;
     }
     result.buttons=(c.fire?Fire:0u)|Focus;
+    for(std::size_t i=0;i<w.collectionBarrierCount;++i){
+        const auto& barrier=w.collectionBarriers[i];
+        if(!finite(barrier.position)||!finite(barrier.velocity)||!finite(barrier.halfSize)||
+           barrier.halfSize.x<=0||barrier.halfSize.y<=0){result.flags=InvalidWorld;return result;}
+    }
     const auto pickupCount=std::min<std::size_t>(w.pickupCount,MaxPickups);
     const auto targetCount=std::min<std::size_t>(w.targetCount,MaxTargets);
     const bool objectives=(pickupCount&&(c.pickupWeight>0||c.pickupApproachWeight>0))||
@@ -265,6 +271,7 @@ Result Planner::decide(const World& w){
             else if(w.requiredFirstFocus>=0&&!w.commitFirstAction)block=1;
         }
         candidates_.clear();const int span=std::min(block,c.horizon-elapsed);
+        bool collectionLimited=false;
         for(const auto& parent:beam_){
             for(int ai=0;ai<actionCount;++ai){
                 Route r=parent;const auto action=actions[ai];r.ordinal=++result.stats.expanded;
@@ -281,6 +288,19 @@ Result Planner::decide(const World& w){
                         if(!clearance(r.p,to,elapsed+f,p,boundingRadius,collectDensity,result.stats,margin,density)){exhausted=true;safe=false;break;}
                         if(blocked(margin,c.safetyMargin,p)){safe=false;break;}
                     }
+                    for(std::size_t j=0;j<w.collectionBarrierCount;++j){
+                        const auto& barrier=w.collectionBarriers[j];
+                        const Vec2 a=sub(r.p,at(barrier,float(elapsed+f-1)));
+                        const Vec2 z=sub(to,at(barrier,float(elapsed+f)));
+                        if(std::min(a.x,z.x)>barrier.halfSize.x||std::max(a.x,z.x)<-barrier.halfSize.x||
+                           std::min(a.y,z.y)>barrier.halfSize.y||std::max(a.y,z.y)<-barrier.halfSize.y)continue;
+                        const auto outside=[&](Vec2 v){return std::max(std::abs(v.x)/barrier.halfSize.x,std::abs(v.y)/barrier.halfSize.y);};
+                        // If a token moved onto us, allow movement out of its
+                        // pickup region instead of locking every escape route.
+                        if(outside(a)<=1.f&&outside(z)>outside(a))continue;
+                        if(rectangleDistance2(a,z,barrier.halfSize)<=0){collectionLimited=true;safe=false;break;}
+                    }
+                    if(!safe)break;
                     r.margin=std::min(r.margin,margin);
                     r.cost+=c.dangerWeight/(std::max(.1f,margin)+2);
                     r.cost+=c.densityWeight*density;
@@ -315,7 +335,7 @@ Result Planner::decide(const World& w){
             if(exhausted)break;
         }
         if(exhausted){result.flags|=BudgetExhausted;break;}
-        if(candidates_.empty()){result.flags|=NoSafePath;break;}
+        if(candidates_.empty()){result.flags|=NoSafePath;if(collectionLimited)result.flags|=CollectionLimited;break;}
         std::sort(candidates_.begin(),candidates_.end(),[](const Route& a,const Route& b){return a.cost==b.cost?a.ordinal<b.ordinal:a.cost<b.cost;});
         next_.clear();
         for(const auto& candidate:candidates_){

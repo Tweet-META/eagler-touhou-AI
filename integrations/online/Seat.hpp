@@ -26,6 +26,8 @@ struct Snapshot {
     std::array<Pickup, Planner::MaxPickups> pickups;
     std::array<AttackTarget, Planner::MaxTargets> targets;
     std::optional<Vec2> teammate;
+    std::optional<Vec2> systemGoal;
+    std::array<Hazard, 16> collectionBarriers;
     bool boss = false, canBomb = false;
 
     void reset() {
@@ -34,6 +36,8 @@ struct Snapshot {
         world.pickups = pickups.data();
         world.targets = targets.data();
         teammate.reset();
+        systemGoal.reset();
+        world.collectionBarriers = collectionBarriers.data();
         boss = canBomb = false;
     }
     void add(Hazard hazard) {
@@ -76,6 +80,14 @@ struct Snapshot {
         if (center.y >= (world.bounds.top + world.bounds.bottom) * .5f && world.pickupCount < pickups.size())
             pickups[world.pickupCount++] = {center, velocity, 8, value};
     }
+    void avoidCollection(Vec2 center, Vec2 velocity, Vec2 half) {
+        if (world.collectionBarrierCount == collectionBarriers.size()) { world.incomplete = true; return; }
+        Hazard barrier;
+        barrier.position = center;
+        barrier.velocity = velocity;
+        barrier.halfSize = half;
+        collectionBarriers[world.collectionBarrierCount++] = barrier;
+    }
 };
 
 struct Seat {
@@ -87,6 +99,7 @@ struct Seat {
     std::size_t nextFollow = 0, followCount = 0;
     std::uint32_t lastFrame = 0, lastStage = 0, heldAction = 0;
     int remaining = 0, team = 0, local = -1;
+    int ufoMode = 0;
     bool enabled = false, active = false, autoBomb = true, followAttack = false;
     double elapsed = 0;
 
@@ -134,6 +147,11 @@ struct Seat {
         } else {
             followCount = nextFollow = 0;
         }
+        if (snapshot.systemGoal) {
+            world.formationGoal = *snapshot.systemGoal;
+            world.formationWeight = {.18f, .18f};
+            world.formationSlack = {2, 2};
+        }
         planner.configure(config);
         world.commitFirstAction = true;
         world.committedAction = heldAction;
@@ -147,7 +165,7 @@ struct Seat {
         }
         --remaining;
         auto next = buttons.encode(heldAction | (result.buttons & Fire));
-        if (autoBomb && snapshot.canBomb && (result.flags & NoSafePath) && !(result.flags & BudgetExhausted))
+        if (autoBomb && snapshot.canBomb && (result.flags & NoSafePath) && !(result.flags & (BudgetExhausted | CollectionLimited)))
             next |= Buttons::bomb;
         if (!autoBomb || !snapshot.canBomb) delay.cancelButtons(Buttons::bomb);
         const auto delivered = delay.tick(next);
