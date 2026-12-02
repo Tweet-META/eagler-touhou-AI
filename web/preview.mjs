@@ -30,8 +30,8 @@ function controls(message) {
     return $('game').contentWindow.__eaglerAiControls?.(message);
 }
 function focusGame() {
-    $('game').contentWindow.focus();
-    $('game').contentDocument.querySelector('canvas')?.focus();
+    const canvas = $('game').contentDocument?.querySelector('canvas');
+    if (session?.running && canvas) canvas.focus({preventScroll:true});
 }
 $('focus').onclick = focusGame;
 $('enabled').onchange = ()=>controls({action:'enabled',value:$('enabled').checked});
@@ -39,6 +39,17 @@ $('team').onchange = ()=>controls({action:'team',value:+$('team').value});
 $('ufoMode').onchange = ()=>controls({action:'ufoMode',value:+$('ufoMode').value});
 $('strength').onchange = ()=>{controls({action:'preset',value:$('strength').value});syncParameters();};
 $('autoBomb').onchange = ()=>controls({action:'autoBomb',value:$('autoBomb').checked});
+for (const id of ['enabled', 'team', 'ufoMode', 'strength', 'autoBomb']) {
+    $(id).addEventListener('change', event => {
+        const setting = event.currentTarget;
+        const current = session;
+        if (!current?.running) return;
+        // Let the native picker finish closing before moving keyboard focus.
+        requestAnimationFrame(() => {
+            if (session === current && document.activeElement === setting) focusGame();
+        });
+    });
+}
 const parameters = [
     ['horizon','预判帧数',6,24,3],['beam','保留路线',2,16,2],
     ['duration','动作持续帧数',1,12,1],['delay','输入延迟帧数',0,30,1],
@@ -109,6 +120,11 @@ addEventListener('message',async event=>{
         controls({action:'enabled',value:$('enabled').checked});
         controls({action:'autoBomb',value:$('autoBomb').checked});
         await rpc('launch');
+        if (session !== current) return;
+        current.running = true;
+        // Some runtimes cancel pointerdown for their own input handling.
+        // Restore keyboard focus explicitly when the player clicks the game.
+        $('game').contentDocument.querySelector('canvas')?.addEventListener('pointerdown', focusGame, {capture:true});
         $('status').textContent='本地合作已启动，你控制 P1，AI 控制 P2。';
         syncParameters();focusGame();
     } catch(error){$('status').textContent=error.message;}
