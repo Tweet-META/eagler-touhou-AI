@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <tuple>
 
 namespace eagler::ai {
 namespace {
@@ -93,10 +94,28 @@ bool blocked(float clearance,float safetyMargin,const Player& player){
     // when the caller has disabled the extra safety margin.
     return clearance<safetyMargin||(player.boxHalfSize&&clearance<=0.f);
 }
-Vec2 direction(std::uint32_t b){
-    float x=float(bool(b&Right))-float(bool(b&Left)),y=float(bool(b&Down))-float(bool(b&Up));
-    if(x&&y){x*=.7071067811865475f;y*=.7071067811865475f;}
-    return {x,y};
+constexpr std::uint32_t directions[]{0,Left,Right,Up,Down,Left|Up,Right|Up,Left|Down,Right|Down};
+Vec2 movement(const Player& player,std::uint32_t action){
+    const float x=float(bool(action&Right))-float(bool(action&Left));
+    const float y=float(bool(action&Down))-float(bool(action&Up));
+    const bool focused=action&Focus;
+    float speed=focused?player.slowSpeed:player.fastSpeed;
+    if(x&&y){
+        speed=player.diagonalSpeeds?(focused?player.diagonalSpeeds->y:player.diagonalSpeeds->x):speed*.7071067811865475f;
+    }
+    return {x*speed,y*speed};
+}
+Vec2 step(Vec2 from,Vec2 delta,Bounds bounds){
+    return {std::clamp(from.x+delta.x,bounds.left,bounds.right),std::clamp(from.y+delta.y,bounds.top,bounds.bottom)};
+}
+float playerBoundingRadius(const Player& player){
+    return std::max({player.boxHalfSize?std::sqrt(length2(*player.boxHalfSize)):player.radius,
+                     player.laserBoxHalfSize?std::sqrt(length2(*player.laserBoxHalfSize)):0.f,
+                     player.orthogonalCircleRadius.value_or(0.f),player.orthogonalBodyRadius.value_or(0.f)});
+}
+float collectionGap(const CollectionTrack& track,Vec2 player,int frame){
+    const auto delta=sub(player,track.positions[frame]);
+    return std::max(std::abs(delta.x)-track.halfSize.x,std::abs(delta.y)-track.halfSize.y);
 }
 float edgeCost(Vec2 p,Bounds b,float range){
     const float x=std::max(0.f,1-std::min(p.x-b.left,b.right-p.x)/range);
@@ -175,6 +194,7 @@ Result Planner::decide(const World& w){
        (p.orthogonalCircleRadius&&(!finite(*p.orthogonalCircleRadius)||*p.orthogonalCircleRadius<0))||
        (p.laserBoxHalfSize&&(!finite(*p.laserBoxHalfSize)||p.laserBoxHalfSize->x<0||p.laserBoxHalfSize->y<0))||
        (p.orthogonalBodyRadius&&(!finite(*p.orthogonalBodyRadius)||*p.orthogonalBodyRadius<0))||
+       (p.diagonalSpeeds&&(!finite(*p.diagonalSpeeds)||p.diagonalSpeeds->x<0||p.diagonalSpeeds->y<0))||
        !finite(p.slowSpeed)||p.slowSpeed<0||!finite(w.goal)||!finite(b.left)||!finite(b.top)||
        !finite(b.right)||!finite(b.bottom)||b.left>b.right||b.top>b.bottom||
        !finite(w.formationGoal)||!finite(w.formationWeight)||!finite(w.formationSlack)||
@@ -186,19 +206,22 @@ Result Planner::decide(const World& w){
        ((w.committedAction&Up)&&(w.committedAction&Down))||
        p.position.x<b.left||p.position.x>b.right||p.position.y<b.top||p.position.y>b.bottom||
        (w.hazardCount&&!w.hazards)||(w.pickupCount&&!w.pickups)||(w.targetCount&&!w.targets)||
-       (w.collectionBarrierCount&&!w.collectionBarriers)||w.collectionBarrierCount>16){
+       (w.collectionBarrierCount&&!w.collectionBarriers)||w.collectionBarrierCount>MaxCollectionBarriers){
         result.flags=InvalidWorld;previous_=0;return result;
     }
     result.buttons=(c.fire?Fire:0u)|Focus;
+    const auto validTrack=[&](const CollectionTrack& track){
+        return finite(track.halfSize)&&track.halfSize.x>0&&track.halfSize.y>0&&finite(track.waitRadius)&&track.waitRadius>=0&&
+            std::all_of(track.positions.begin(),track.positions.begin()+c.horizon+1,[](Vec2 pos){return finite(pos);});
+    };
     for(std::size_t i=0;i<w.collectionBarrierCount;++i){
-        const auto& barrier=w.collectionBarriers[i];
-        if(!finite(barrier.position)||!finite(barrier.velocity)||!finite(barrier.halfSize)||
-           barrier.halfSize.x<=0||barrier.halfSize.y<=0){result.flags=InvalidWorld;return result;}
+        if(!validTrack(w.collectionBarriers[i])){result.flags=InvalidWorld;return result;}
     }
+    if(w.collectionTarget&&!validTrack(*w.collectionTarget)){result.flags=InvalidWorld;return result;}
     const auto pickupCount=std::min<std::size_t>(w.pickupCount,MaxPickups);
     const auto targetCount=std::min<std::size_t>(w.targetCount,MaxTargets);
     const bool objectives=(pickupCount&&(c.pickupWeight>0||c.pickupApproachWeight>0))||
-        (targetCount&&c.fire&&c.attackWeight>0)||w.formationWeight.x>0||w.formationWeight.y>0;
+        (targetCount&&c.fire&&c.attackWeight>0)||w.formationWeight.x>0||w.formationWeight.y>0||w.collectionTarget;
     const auto attackScore=[&](Vec2 pos,int time){
         float best=-std::numeric_limits<float>::infinity();
         if(c.fire)for(std::size_t j=0;j<targetCount;++j){
@@ -232,10 +255,9 @@ Result Planner::decide(const World& w){
     if(w.incomplete||w.hazardCount>MaxHazards)result.flags|=IncompleteWorld;
     entries_.clear();order_.clear();tree_.clear();
     const bool collectDensity=c.densityWeight>0;
-    const float boxRadius=p.boxHalfSize?std::sqrt(length2(*p.boxHalfSize)):p.radius;
-    const float laserRadius=p.laserBoxHalfSize?std::sqrt(length2(*p.laserBoxHalfSize)):0.f;
-    const float boundingRadius=std::max({boxRadius,laserRadius,p.orthogonalCircleRadius.value_or(0.f),p.orthogonalBodyRadius.value_or(0.f)});
-    const float reach=std::max(p.fastSpeed,p.slowSpeed)*c.horizon+boundingRadius+std::max(c.proximityRange,collectDensity?32.f:0.f);
+    const float boundingRadius=playerBoundingRadius(p);
+    const float diagonalReach=p.diagonalSpeeds?std::max(p.diagonalSpeeds->x,p.diagonalSpeeds->y)*1.415f:0.f;
+    const float reach=std::max({p.fastSpeed,p.slowSpeed,diagonalReach})*c.horizon+boundingRadius+std::max(c.proximityRange,collectDensity?32.f:0.f);
     for(std::size_t i=0;i<std::min<std::size_t>(w.hazardCount,MaxHazards);++i){
         const auto& h=w.hazards[i];if(!valid(h)){result.flags|=IncompleteWorld;continue;}
         if(h.activeFrom>c.horizon||h.activeUntil<0||h.activeFrom>h.activeUntil)continue;
@@ -255,10 +277,9 @@ Result Planner::decide(const World& w){
     result.stats.indexedHazards=std::uint32_t(entries_.size());
     order_.resize(entries_.size());std::iota(order_.begin(),order_.end(),0);
     if(!entries_.empty())build(0,int(entries_.size()));
-    constexpr std::uint32_t dirs[]{0,Left,Right,Up,Down,Left|Up,Right|Up,Left|Down,Right|Down};
     std::array<std::uint32_t,18> actions{};int actionCount=0;
-    for(auto d:dirs)actions[actionCount++]=Focus|d;
-    if(c.allowFast)for(int i=1;i<9;++i)actions[actionCount++]=dirs[i];
+    for(auto d:directions)actions[actionCount++]=Focus|d;
+    if(c.allowFast)for(int i=1;i<9;++i)actions[actionCount++]=directions[i];
     if(w.requiredFirstFocus==0||(w.committedFrames>0&&w.committedAction==0))actions[actionCount++]=0;
     const auto previous=std::find(actions.begin(),actions.begin()+actionCount,previous_);
     if(previous!=actions.begin()+actionCount)std::rotate(actions.begin(),previous,previous+1);
@@ -279,28 +300,33 @@ Result Planner::decide(const World& w){
                 if(!elapsed&&!w.committedFrames&&w.requiredFirstFocus>=0&&bool(action&Focus)!=(w.requiredFirstFocus!=0))continue;
                 if(action!=r.last)r.cost+=c.switchWeight;
                 r.last=action;if(!elapsed)r.first=action;
-                const Vec2 move=mul(direction(action),action&Focus?p.slowSpeed:p.fastSpeed);
+                const Vec2 move=movement(p,action);
                 bool safe=true;
                 for(int f=1;f<=span;++f){
-                    Vec2 to=add(r.p,move);to.x=std::clamp(to.x,b.left,b.right);to.y=std::clamp(to.y,b.top,b.bottom);
+                    const Vec2 to=step(r.p,move,b);
+                    const int time=elapsed+f;
                     float margin=c.proximityRange,density=0;
-                    if(elapsed+f>p.invulnerableFrames){
-                        if(!clearance(r.p,to,elapsed+f,p,boundingRadius,collectDensity,result.stats,margin,density)){exhausted=true;safe=false;break;}
+                    if(time>p.invulnerableFrames){
+                        if(!clearance(r.p,to,time,p,boundingRadius,collectDensity,result.stats,margin,density)){exhausted=true;safe=false;break;}
                         if(blocked(margin,c.safetyMargin,p)){safe=false;break;}
                     }
+                    float waitingCost=0;
                     for(std::size_t j=0;j<w.collectionBarrierCount;++j){
                         const auto& barrier=w.collectionBarriers[j];
-                        const Vec2 a=sub(r.p,at(barrier,float(elapsed+f-1)));
-                        const Vec2 z=sub(to,at(barrier,float(elapsed+f)));
-                        if(std::min(a.x,z.x)>barrier.halfSize.x||std::max(a.x,z.x)<-barrier.halfSize.x||
-                           std::min(a.y,z.y)>barrier.halfSize.y||std::max(a.y,z.y)<-barrier.halfSize.y)continue;
-                        const auto outside=[&](Vec2 v){return std::max(std::abs(v.x)/barrier.halfSize.x,std::abs(v.y)/barrier.halfSize.y);};
-                        // If a token moved onto us, allow movement out of its
-                        // pickup region instead of locking every escape route.
-                        if(outside(a)<=1.f&&outside(z)>outside(a))continue;
-                        if(rectangleDistance2(a,z,barrier.halfSize)<=0){collectionLimited=true;safe=false;break;}
+                        if(collectionGap(barrier,to,time)<=0){collectionLimited=true;safe=false;break;}
+                        if(barrier.waitRadius>0){
+                            const auto distance2=length2(sub(to,barrier.positions[time-1]));
+                            if(distance2<barrier.waitRadius*barrier.waitRadius)
+                                waitingCost=std::max(waitingCost,.12f*(barrier.waitRadius-std::sqrt(distance2)));
+                        }
                     }
                     if(!safe)break;
+                    r.cost+=waitingCost;
+                    if(w.collectionTarget&&!r.systemCollected){
+                        const float gap=collectionGap(*w.collectionTarget,to,time);
+                        r.systemCollected=gap<=0;
+                        r.cost+=.20f*std::max(0.f,gap);
+                    }
                     r.margin=std::min(r.margin,margin);
                     r.cost+=c.dangerWeight/(std::max(.1f,margin)+2);
                     r.cost+=c.densityWeight*density;
@@ -326,7 +352,6 @@ Result Planner::decide(const World& w){
                     r.cost+=8*c.attackWeight*(attackScore(r.p,elapsed+f-1)-attack);
                     r.cost-=c.attackWeight*attack;
                     r.p=to;if(!elapsed&&f==1)r.firstPosition=to;
-                    const int time=elapsed+f;
                     if(time>fallbackTime||(time==fallbackTime&&r.cost<fallback.cost)){fallback=r;fallbackTime=time;}
                 }
                 if(safe)candidates_.push_back(r);
@@ -343,7 +368,8 @@ Result Planner::decide(const World& w){
             for(const auto& selected:next_){
                 // Keep first-input diversity: two nearby endpoints may require
                 // different immediate actions to survive the next replanning.
-                if(candidate.first==selected.first&&candidate.collected==selected.collected&&length2(sub(candidate.p,selected.p))<c.mergeDistance*c.mergeDistance){duplicate=true;break;}
+                if(candidate.first==selected.first&&candidate.collected==selected.collected&&
+                   candidate.systemCollected==selected.systemCollected&&length2(sub(candidate.p,selected.p))<c.mergeDistance*c.mergeDistance){duplicate=true;break;}
             }
             if(!duplicate)next_.push_back(candidate);
             if(int(next_.size())==c.beamWidth)break;
@@ -357,5 +383,45 @@ Result Planner::decide(const World& w){
         previous_=fallback.first;
     }else{result.flags|=NoSafePath;previous_=Focus;}
     return result;
+}
+
+std::uint32_t Planner::avoidCollectionOnDelivery(const World& world,std::uint32_t action) const {
+    if(!world.collectionBarrierCount)return action;
+    const auto& player=world.player;
+    const auto end=[&](std::uint32_t buttons){return step(player.position,movement(player,buttons),world.bounds);};
+    const auto contact=[&](Vec2 to){
+        int hits=0;
+        float overlap=0;
+        for(std::size_t i=0;i<world.collectionBarrierCount;++i){
+            const float gap=collectionGap(world.collectionBarriers[i],to,1);
+            if(gap<=0){++hits;overlap-=gap;}
+        }
+        return std::pair{hits,overlap};
+    };
+    const auto proposed=end(action);
+    const auto original=contact(proposed);
+    if(!original.first)return action;
+
+    Statistics checks;
+    const float radius=playerBoundingRadius(player);
+    const auto rank=[&](Vec2 to,auto pickup){
+        float margin=config_.proximityRange,density=0;
+        const bool unsafe=player.invulnerableFrames<1&&
+            (!clearance(player.position,to,1,player,radius,false,checks,margin,density)||blocked(margin,config_.safetyMargin,player));
+        return std::tuple{unsafe,pickup.first,pickup.second,length2(sub(to,proposed))};
+    };
+    auto best=rank(proposed,original);
+    auto selected=action;
+    for(auto direction:directions){
+        for(auto focus:{0u,std::uint32_t(Focus)}){
+            if(!focus&&!config_.allowFast)continue;
+            const auto buttons=direction|focus;
+            if(buttons==action)continue;
+            const auto to=end(buttons);
+            const auto candidate=rank(to,contact(to));
+            if(candidate<best){best=candidate;selected=buttons;}
+        }
+    }
+    return selected;
 }
 } // namespace eagler::ai

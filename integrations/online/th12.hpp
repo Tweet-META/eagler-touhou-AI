@@ -3,6 +3,7 @@
 #include "Seat.hpp"
 #include "../game/GameState.hpp"
 #include "../game/LaserWorld.hpp"
+#include "../game/PlayerSystem.hpp"
 #include <limits>
 
 namespace eagler::ai::online {
@@ -13,11 +14,28 @@ extern "C" EMSCRIPTEN_KEEPALIVE void eagler_ai_ufo_mode(int value) {
     aiSeat.ufoMode = value;
 }
 
+inline CollectionTrack predictTh12Token(const th12::item_system::Entity& item, float rate, Vec2 halfSize, int horizon) {
+    CollectionTrack track;
+    track.halfSize = halfSize;
+    track.positions[0] = {item.position.x, item.position.y};
+    Vec2 velocity{item.velocity.x * rate, item.velocity.y * rate};
+    for (int tick = 1; tick <= horizon; ++tick) {
+        const auto last = track.positions[tick - 1];
+        const Vec2 position{last.x + velocity.x, last.y + velocity.y};
+        track.positions[tick] = position;
+        if (item.elapsed + (tick - 1) * rate >= 1200) continue;
+        if ((position.x <= -176 && velocity.x < 0) || (position.x >= 176 && velocity.x > 0)) velocity.x = -velocity.x;
+        if ((position.y <= 160 && velocity.y < 0) || (position.y >= 370 && velocity.y > 0)) velocity.y = -velocity.y;
+    }
+    return track;
+}
+
 inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned captureFrame,
                         bool playing) {
     using namespace th12;
     using namespace th12::multiplayer;
-    aiSeat.capture(input, {16, 32, 64, 128}, seat, captureFrame, unsigned(stageNumber), playing,
+    constexpr std::uint16_t focus = 8;
+    aiSeat.capture(input, {16, 32, 64, 128, focus}, seat, captureFrame, unsigned(stageNumber), playing,
         [&](Snapshot& out) {
             if (seat >= options.count) return false;
             const auto& pilot = pilots[seat];
@@ -25,7 +43,12 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
             const auto& shot = loadouts[pilot.character * 2 + pilot.shot];
             const float half = eb::playerHitboxes[pilot.character] * .5f;
             const float rate = gameSpeed;
-            const float speedScale = pilot.playerBomb.speedMultiplier * rate;
+            const auto movementSpeed = [&](float speed) {
+                const int fixedSpeed = int(speed * pilot.playerBomb.speedMultiplier * 128);
+                return int(float(double(fixedSpeed) * rate)) / 128.f;
+            };
+            const bool liveEnemies = std::any_of(enemies.begin(), enemies.end(), [](const auto& enemy) { return enemy->active; });
+            const bool canFocus = movementFocus(focus, rate == 1 ? frame : int(pilot.playerTotalTime), liveEnemies);
             auto& world = out.world;
             world.bounds = {-184, 32, 184, 432};
             world.goal = {0, 368};
@@ -33,8 +56,9 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
             world.player.boxHalfSize = Vec2{half, half};
             world.player.orthogonalCircleRadius = eb::playerHitboxes[pilot.character];
             world.player.orthogonalBodyRadius = shot.hit;
-            world.player.fastSpeed = shot.speed * speedScale;
-            world.player.slowSpeed = shot.focus * speedScale;
+            world.player.fastSpeed = movementSpeed(shot.speed);
+            world.player.slowSpeed = movementSpeed(canFocus ? shot.focus : shot.speed);
+            world.player.diagonalSpeeds = Vec2{movementSpeed(shot.diag), movementSpeed(canFocus ? shot.focusDiag : shot.diag)};
             world.player.invulnerableFrames = std::max(0, pilot.invuln - 1);
             out.canBomb = !options.challenge && pilot.resources.bombs > 0 &&
                           !pilot.playerBomb.active && !pilot.invuln && !(pilot.playerFlags & 2u);
@@ -55,10 +79,10 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
                 if (appearance.effect == 2) out.circle(center, appearance.hitbox, velocity);
                 else out.box(center, {appearance.hitbox * .5f, appearance.hitbox * .5f}, velocity);
             }
+            out.boss = primaryBoss() != nullptr;
             for (const auto& object : enemies) {
                 const auto& enemy = *object;
                 if (!enemy.active) continue;
-                out.boss |= enemy.boss;
                 if (!enemy.hidden && !enemy.controller && !enemy.invincible && enemy.life > 0)
                     out.target({enemy.x, enemy.y}, enemy.hitWidth * .5f);
                 if (!(enemy.flags & (2 | 32 | 0x2000000)) && !enemy.bodyImmunityTicks && enemy.bodyWidth > 0) {
@@ -102,43 +126,42 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
                 inventory.colors[0] == inventory.colors[1] &&
                 ufoManager.phase != ufo_system::Phase::Active ? inventory.colors[0] : 0;
             const auto pickup = item_system::PlayerView::native(pilot.character, {world.player.position.x, world.player.position.y});
+            const Vec2 pickupSize{pickup.pickupHalfWidth, pickup.pickupHalfHeight};
+            constexpr auto tokenBegin = item_system::Manager::ordinaryCapacity;
+            constexpr auto tokenEnd = tokenBegin + item_system::Manager::tokenCapacity;
+            constexpr int blue = 2;
+            const int horizon = std::max(aiSeat.settings.horizon, aiSeat.settings.actionFrames);
             float nearestToken = std::numeric_limits<float>::infinity();
-            uint32_t selectedToken = 0;
-            for (size_t i = item_system::Manager::ordinaryCapacity;
-                 i < item_system::Manager::ordinaryCapacity + item_system::Manager::tokenCapacity; ++i) {
+            auto selectedToken = tokenEnd;
+            for (auto i = tokenBegin; desired && i < tokenEnd; ++i) {
                 const auto& item = itemManager.entities[i];
-                if (item.state != item_system::State::Token || !desired) continue;
+                if (item.state != item_system::State::Token) continue;
                 const int color = (item.type - 10) % 3 + 1;
-                const bool changing = item.type >= 13;
+                if (color != desired || (color == blue && item.type >= 13)) continue;
                 const float dx = item.position.x - world.player.position.x, dy = item.position.y - world.player.position.y;
                 const float distance = dx * dx + dy * dy;
-                // Nearby changing tokens pause their color clock. A distant
-                // target must retain its color across the decision window.
-                const bool freezesColor = std::abs(dx) + std::abs(item.velocity.x * rate) <= pickup.nearHalfWidth &&
-                    std::abs(dy) + std::abs(item.velocity.y * rate) <= pickup.nearHalfHeight;
-                const bool stable = !changing || freezesColor ||
-                    item.colorElapsed + rate * (aiSeat.settings.horizon + aiSeat.delay.frames() + aiSeat.settings.actionFrames) < 150;
-                if (color == desired && (desired != 2 || !changing) && stable && distance < nearestToken) {
+                // A changing token freezes in pickup range. Recheck its actual color on the next input.
+                if (distance < nearestToken) {
                     nearestToken = distance;
-                    selectedToken = item.id;
+                    selectedToken = i;
                 }
             }
-            for (const auto& item : itemManager.entities) {
-                if (item.state != item_system::State::Falling && item.state != item_system::State::Token) continue;
-                if (item.state == item_system::State::Token) {
-                    const Vec2 center{item.position.x, item.position.y};
-                    const Vec2 velocity{item.velocity.x * rate, item.velocity.y * rate};
-                    const int color = (item.type - 10) % 3 + 1;
-                    const bool changing = item.type >= 13;
-                    if (selectedToken && item.id == selectedToken) {
-                        out.systemGoal = center;
-                    } else {
-                        const bool waitForColor = desired && desired != 2 && changing && color != desired;
-                        const float half = waitForColor ? 61.f : std::max(pickup.pickupHalfWidth, pickup.pickupHalfHeight) + 2.f;
-                        out.avoidCollection(center, velocity, {half, half});
-                    }
+            for (auto i = tokenBegin; i < tokenEnd; ++i) {
+                const auto& item = itemManager.entities[i];
+                if (item.state != item_system::State::Token) continue;
+                auto track = predictTh12Token(item, rate, pickupSize, horizon);
+                if (i == selectedToken) {
+                    out.collectionTarget = track;
+                    world.collectionTarget = &out.collectionTarget;
                     continue;
                 }
+                track.halfSize = {pickupSize.x + .25f, pickupSize.y + .25f};
+                // Staying outside the color freeze range is a preference, not another pickup wall.
+                if (selectedToken == tokenEnd && desired && desired != blue && item.type >= 13) track.waitRadius = 60;
+                out.avoidCollection(track);
+            }
+            for (const auto& item : itemManager.entities) {
+                if (item.state != item_system::State::Falling) continue;
                 if (item.recipient >= 0 && unsigned(item.recipient) != seat) continue;
                 const float value = item.type == int(item_system::Kind::LargePower) ? 2.f :
                     item.type == int(item_system::Kind::Point) ? .5f : 1.f;

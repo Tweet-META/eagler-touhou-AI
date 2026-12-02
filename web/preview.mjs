@@ -29,6 +29,19 @@ $('title').onchange = selections;
 function controls(message) {
     return $('game').contentWindow.__eaglerAiControls?.(message);
 }
+function applyAiSettings(current) {
+    const settings = [
+        {action:'preset',value:$('strength').value},
+        {action:'team',value:+$('team').value},
+        {action:'autoBomb',value:$('autoBomb').checked},
+    ];
+    if (current.game === 'th12') settings.push({action:'ufoMode',value:+$('ufoMode').value});
+    settings.push({action:'enabled',value:$('enabled').checked});
+    for (const setting of settings) {
+        const result = controls(setting);
+        if (!result?.ready || !result.ok) throw Error(result?.error || 'AI 设置未能应用到游戏');
+    }
+}
 function focusGame() {
     const canvas = $('game').contentDocument?.querySelector('canvas');
     if (session?.running && canvas) canvas.focus({preventScroll:true});
@@ -107,6 +120,11 @@ addEventListener('message',async event=>{
     current.launching=true;
     try {
         keyboardMapping(current);
+        const runtime = $('game').contentWindow;
+        runtime.__eaglerApplyPreviewControls = () => {
+            if (session !== current) throw Error('游戏已切换');
+            applyAiSettings(current);
+        };
         const base='./previews/'+current.game+'/private/';
         // The game iframe resolves resource URLs against its own directory.
         // Resolve every parent-owned URL here before crossing that boundary.
@@ -114,17 +132,14 @@ addEventListener('message',async event=>{
             .map(resource=>({...resource,url:new URL(resource.url,document.baseURI).href}));
         await rpc('configure',{language:'ja',music:current.metadata.music.length?'ogg':'none',
             resources,sharedResources:[],options:current.options});
-        controls({action:'preset',value:$('strength').value});
-        controls({action:'team',value:+$('team').value});
-        if(current.game==='th12')controls({action:'ufoMode',value:+$('ufoMode').value});
-        controls({action:'enabled',value:$('enabled').checked});
-        controls({action:'autoBomb',value:$('autoBomb').checked});
         await rpc('launch');
         if (session !== current) return;
         current.running = true;
         // Some runtimes cancel pointerdown for their own input handling.
         // Restore keyboard focus explicitly when the player clicks the game.
         $('game').contentDocument.querySelector('canvas')?.addEventListener('pointerdown', focusGame, {capture:true});
+        // Older local packages load the controls during launch without invoking the callback.
+        applyAiSettings(current);
         $('status').textContent='本地合作已启动，你控制 P1，AI 控制 P2。';
         syncParameters();focusGame();
     } catch(error){$('status').textContent=error.message;}

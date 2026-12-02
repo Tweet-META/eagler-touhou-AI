@@ -10,7 +10,6 @@ public:
     static constexpr int MaxDelay=60;
     void configure(int delayFrames){delay_=std::clamp(delayFrames,0,MaxDelay);reset();}
     void reset(){queue_.fill(0);next_=0;}
-    int frames() const { return delay_; }
     void cancelButtons(std::uint16_t mask){
         for(auto& buttons:queue_)buttons&=std::uint16_t(~mask);
     }

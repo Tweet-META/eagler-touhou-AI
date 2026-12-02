@@ -11,12 +11,19 @@ namespace eagler::ai::online {
 
 struct Buttons {
     std::uint16_t up, down, left, right;
-    static constexpr std::uint16_t shoot = 1, bomb = 2, focus = 4;
-    std::uint16_t mask() const { return shoot | bomb | focus | up | down | left | right; }
+    std::uint16_t focus = 4;
+    static constexpr std::uint16_t shoot = 1, bomb = 2;
+    static constexpr std::uint32_t movement = Focus | Left | Right | Up | Down;
+    std::uint16_t movementMask() const { return focus | up | down | left | right; }
+    std::uint16_t mask() const { return shoot | bomb | movementMask(); }
     std::uint16_t encode(std::uint32_t semantic) const {
         return ((semantic & Fire) ? shoot : 0) | ((semantic & Focus) ? focus : 0) |
                ((semantic & Left) ? left : 0) | ((semantic & Right) ? right : 0) |
                ((semantic & Up) ? up : 0) | ((semantic & Down) ? down : 0);
+    }
+    std::uint32_t decodeMovement(std::uint16_t held) const {
+        return ((held & focus) ? Focus : 0u) | ((held & left) ? Left : 0u) | ((held & right) ? Right : 0u) |
+               ((held & up) ? Up : 0u) | ((held & down) ? Down : 0u);
     }
 };
 
@@ -26,8 +33,8 @@ struct Snapshot {
     std::array<Pickup, Planner::MaxPickups> pickups;
     std::array<AttackTarget, Planner::MaxTargets> targets;
     std::optional<Vec2> teammate;
-    std::optional<Vec2> systemGoal;
-    std::array<Hazard, 16> collectionBarriers;
+    CollectionTrack collectionTarget;
+    std::array<CollectionTrack, Planner::MaxCollectionBarriers> collectionBarriers;
     bool boss = false, canBomb = false;
 
     void reset() {
@@ -36,7 +43,6 @@ struct Snapshot {
         world.pickups = pickups.data();
         world.targets = targets.data();
         teammate.reset();
-        systemGoal.reset();
         world.collectionBarriers = collectionBarriers.data();
         boss = canBomb = false;
     }
@@ -80,13 +86,9 @@ struct Snapshot {
         if (center.y >= (world.bounds.top + world.bounds.bottom) * .5f && world.pickupCount < pickups.size())
             pickups[world.pickupCount++] = {center, velocity, 8, value};
     }
-    void avoidCollection(Vec2 center, Vec2 velocity, Vec2 half) {
+    void avoidCollection(const CollectionTrack& track) {
         if (world.collectionBarrierCount == collectionBarriers.size()) { world.incomplete = true; return; }
-        Hazard barrier;
-        barrier.position = center;
-        barrier.velocity = velocity;
-        barrier.halfSize = half;
-        collectionBarriers[world.collectionBarrierCount++] = barrier;
+        collectionBarriers[world.collectionBarrierCount++] = track;
     }
 };
 
@@ -98,7 +100,7 @@ struct Seat {
     std::array<Vec2, 19> follow{};
     std::size_t nextFollow = 0, followCount = 0;
     std::uint32_t lastFrame = 0, lastStage = 0, heldAction = 0;
-    int remaining = 0, team = 0, local = -1;
+    int remaining = 0, team = 0, local = -1, splitSide = 0;
     int ufoMode = 0;
     bool enabled = false, active = false, autoBomb = true, followAttack = false;
     double elapsed = 0;
@@ -108,6 +110,7 @@ struct Seat {
         planner.reset();
         remaining = 0;
         followCount = nextFollow = 0;
+        splitSide = 0;
         active = false;
     }
     template<class Frame, class Read>
@@ -139,18 +142,22 @@ struct Seat {
             } else if (!snapshot.boss) {
                 const float middle = (world.bounds.left + world.bounds.right) * .5f;
                 const float width = world.bounds.right - world.bounds.left;
-                world.formationGoal = {middle + (teammate.x < middle ? .25f : -.25f) * width, 0};
-                world.formationWeight = {.025f, 0};
-                world.formationSlack = {24, 0};
+                if (teammate.x < middle - 16) splitSide = 1;
+                else if (teammate.x > middle + 16) splitSide = -1;
+                else if (!splitSide) splitSide = teammate.x <= middle ? 1 : -1;
+                world.formationGoal = {middle + splitSide * .25f * width, 0};
+                world.formationWeight = {.10f, 0};
+                world.formationSlack = {20, 0};
                 config.edgeWeight = 0;
             }
         } else {
             followCount = nextFollow = 0;
+            splitSide = 0;
         }
-        if (snapshot.systemGoal) {
-            world.formationGoal = *snapshot.systemGoal;
-            world.formationWeight = {.18f, .18f};
-            world.formationSlack = {2, 2};
+        if (world.collectionTarget) {
+            world.formationWeight = {};
+            world.pickupCount = world.targetCount = 0;
+            config.edgeWeight = 0;
         }
         planner.configure(config);
         world.commitFirstAction = true;
@@ -160,7 +167,7 @@ struct Seat {
         elapsed = emscripten_get_now() - start;
         if (result.flags & (IncompleteWorld | InvalidWorld | Inactive)) { reset(); return; }
         if (!remaining) {
-            heldAction = result.buttons & (Focus | Left | Right | Up | Down);
+            heldAction = result.buttons & Buttons::movement;
             remaining = config.actionFrames;
         }
         --remaining;
@@ -168,7 +175,17 @@ struct Seat {
         if (autoBomb && snapshot.canBomb && (result.flags & NoSafePath) && !(result.flags & (BudgetExhausted | CollectionLimited)))
             next |= Buttons::bomb;
         if (!autoBomb || !snapshot.canBomb) delay.cancelButtons(Buttons::bomb);
-        const auto delivered = delay.tick(next);
+        auto delivered = delay.tick(next);
+        if (world.collectionBarrierCount) {
+            const auto planned = buttons.decodeMovement(delivered);
+            const auto safe = planner.avoidCollectionOnDelivery(world, planned);
+            if (safe != planned) {
+                delivered = (delivered & ~buttons.movementMask()) | buttons.encode(safe);
+                delay.reset();
+                remaining = 0;
+            }
+            elapsed = emscripten_get_now() - start;
+        }
         input = Frame((input.buttons & ~buttons.mask()) | delivered);
     }
 };

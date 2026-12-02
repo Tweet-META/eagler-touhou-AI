@@ -54,7 +54,8 @@ export default async function(options) {
     const core = await create(options);
     globalThis.__eaglerAiModule = core;
     await import('../../preview-controls.js');
-    globalThis.__eaglerAiControls({action:'enabled',value:true});
+    if (typeof globalThis.__eaglerApplyPreviewControls === 'function') globalThis.__eaglerApplyPreviewControls();
+    else globalThis.__eaglerAiControls({action:'enabled',value:true});
     return core;
 }
 `);

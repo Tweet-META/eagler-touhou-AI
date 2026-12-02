@@ -30,6 +30,8 @@ struct Player {
     std::optional<float> orthogonalCircleRadius{};
     std::optional<Vec2> laserBoxHalfSize{};
     std::optional<float> orthogonalBodyRadius{};
+    // Native diagonal speed per axis, ordered fast then focused.
+    std::optional<Vec2> diagonalSpeeds{};
 };
 // Semantic buttons; the title adapter maps these to its own input bits.
 enum Button : std::uint32_t {
@@ -43,6 +45,12 @@ struct AttackTarget {
     Vec2 position{},velocity{};
     float halfWidth=16,value=1;
 };
+struct CollectionTrack {
+    static constexpr int MaxFrames=24;
+    std::array<Vec2, MaxFrames+1> positions{};
+    Vec2 halfSize{};
+    float waitRadius=0;
+};
 struct World {
     Player player;
     Bounds bounds;
@@ -54,8 +62,9 @@ struct World {
     const AttackTarget* targets=nullptr;
     std::size_t targetCount=0;
     // Collection exclusion zones remain active during player invulnerability.
-    const Hazard* collectionBarriers=nullptr;
+    const CollectionTrack* collectionBarriers=nullptr;
     std::size_t collectionBarrierCount=0;
+    const CollectionTrack* collectionTarget=nullptr;
     bool active=true;
     // The producer sets this when it cannot describe the full danger field.
     bool incomplete=false;
@@ -99,12 +108,14 @@ struct Result {
 // Scratch vectors are reserved once; normal decide() calls do not allocate.
 class Planner {
 public:
-    static constexpr int MaxHorizon=24, MaxBeam=16, MaxHazards=4096, MaxPickups=32, MaxTargets=8;
+    static constexpr int MaxHorizon=CollectionTrack::MaxFrames, MaxBeam=16, MaxHazards=4096, MaxPickups=32, MaxTargets=8, MaxCollectionBarriers=16;
     explicit Planner(Settings settings={});
     void configure(Settings settings);
     const Settings& settings() const { return config_; }
     void reset() { previous_=0; }
     Result decide(const World& world);
+    // Recheck the actual first input after action holding or input delay.
+    std::uint32_t avoidCollectionOnDelivery(const World& world, std::uint32_t action) const;
 private:
     struct Aabb { float l=0,t=0,r=0,b=0; };
     struct Entry { Hazard hazard; Aabb bounds; };
@@ -114,6 +125,7 @@ private:
         std::uint32_t first=0,last=0;
         std::uint32_t ordinal=0;
         std::uint32_t collected=0;
+        bool systemCollected=false;
         float cost=0,margin=10000;
     };
     Settings config_;
