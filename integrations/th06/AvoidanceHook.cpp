@@ -39,6 +39,8 @@ u32 decisionFrame(){return captureFrame;}
 #else
 constexpr int controlledSlot=1,teammateSlot=0;
 u32 decisionFrame(){return g_GameManager.gameFrames;}
+int selectedStartStage=0;
+int runStartStage=0;
 #endif
 Planner planner;
 InputDelay inputDelay;
@@ -385,6 +387,34 @@ std::uint16_t Th06Ai::filter(std::uint16_t input){
     if(updateBomb())cached|=TH_BUTTON_BOMB;
     return apply(deliverInput(cached));
 }
+#ifndef EAGLER_AI_NETPLAY
+bool Th06Ai::applyStartingStage(){
+    const bool fromMenu = g_Supervisor.wantedState == SUPERVISOR_STATE_MAINMENU &&
+                          g_Supervisor.curState == SUPERVISOR_STATE_GAMEMANAGER;
+    if (fromMenu) {
+        runStartStage = 0;
+        if (g_GameManager.isInReplay || g_GameManager.isInPracticeMode || g_GameManager.difficulty >= EXTRA)
+            return false;
+#ifdef TH_ENABLE_THPRAC
+        if (PracticeRuntime::Active()) return false;
+#endif
+        runStartStage = selectedStartStage;
+    } else if (g_Supervisor.curState != SUPERVISOR_STATE_GAMEMANAGER_RESTART) {
+        return false;
+    }
+    if (runStartStage <= 1) return false;
+
+    // The normal initializer advances the stage number before loading it.
+    g_GameManager.currentStage = runStartStage - 1;
+    if (runStartStage == 7) {
+        g_GameManager.difficulty = EXTRA;
+        g_GameManager.livesRemaining = 2;
+        g_GameManager.bombsRemaining = 3;
+    }
+    return true;
+}
+#endif
+
 void Th06Ai::configureSession(){
 #if defined(TH_ENABLE_MULTIPLAYER_GAMEPLAY) && !defined(EAGLER_AI_NETPLAY)
     if(g_GameManager.isInReplay||g_GameManager.demoMode)return;
@@ -457,6 +487,11 @@ void Th06Ai::commitLocal(std::uint16_t humanInput){
 #endif
 }
 extern "C" {
+#ifndef EAGLER_AI_NETPLAY
+AI_EXPORT void th06_ai_start_stage(int stage){
+    if (stage >= 0 && stage <= 7) selectedStartStage = stage;
+}
+#endif
 AI_EXPORT void th06_ai_enable(int value){enabled=value!=0;planner.reset();resetBomb();resetInput();resetAction();lastFrame=std::numeric_limits<u32>::max();}
 AI_EXPORT void th06_ai_action_duration(int frames){
     auto s=planner.settings();s.actionFrames=std::clamp(frames,1,12);

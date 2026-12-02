@@ -7,6 +7,8 @@ input:disabled{opacity:.45;cursor:not-allowed}
 details{margin:18px 0;padding:12px;border:1px solid #354657;border-radius:6px}summary{cursor:pointer;color:#a8b7c9}details:not([open])>summary{margin:0}[hidden]{display:none!important}
 </style><main><h1>妖妖梦 · 你 + AI 本地合作</h1><section><iframe id="game" src="./th07-runtime/th07.html" allow="autoplay; fullscreen; gamepad" title="妖妖梦本地合作"></iframe><aside>
 <button id="toggle">AI：开启</button><button id="focus">操作游戏</button>
+<label>起始关卡 <select id="startStage"><option value="0">游戏菜单默认</option><option value="1">第 1 面</option><option value="2">第 2 面</option><option value="3">第 3 面</option><option value="4">第 4 面</option><option value="5">第 5 面</option><option value="6">第 6 面</option><option value="7">Extra</option><option value="8">Phantasm</option></select></label>
+<p class="hint">选择后，从游戏内 Start 开局。Extra 和 Phantasm 使用对应难度。</p>
 <label>AI 实力 <select id="strength"><option value="strong">强强（L混关实力）</option><option value="stronger">这么强？！（LNB实力）</option><option value="capable">有点强（H混关实力）</option><option value="clumsy">不太聪明的ai</option><option value="weak">弱弱？！</option><option value="custom" disabled hidden>自定义（高级选项）</option></select></label>
 <p id="customStrength" class="hint" hidden>实力已由高级参数自定义；重新选择档位可恢复预设。</p>
 <label>配合方式 <select id="teamMode"><option value="0">跟随队友</option><option value="1">分别压制</option></select></label>
@@ -97,6 +99,7 @@ function configureBomb(){
 }
 function configure(){syncStrength();syncTeamControls();$('hv').textContent=$('horizon').value;$('bv').textContent=$('beam').value;if(!core)return;core._th07_ai_configure(+$('horizon').value,+$('beam').value,40000);core._th07_ai_objectives(+$('pickup').value,$('attack').disabled?+splitWeights.attack:+$('attack').value);core._th07_ai_edges($('edgeWeight').disabled?+splitWeights.edgeWeight:+$('edgeWeight').value,+$('edgeDistance').value);$('ewv').textContent=$('edgeWeight').value;$('edv').textContent=$('edgeDistance').value;core._th07_ai_danger(+$('danger').value);core._th07_ai_density(+$('densityPenalty').value);$('nv').textContent=$('densityPenalty').value;$('pv').textContent=$('pickup').value;$('av').textContent=$('attack').value;$('dv').textContent=$('danger').value;}
 $('toggle').onclick=()=>{enabled=!enabled;core?._th07_ai_enable(+enabled);$('toggle').textContent=`AI：${enabled?'开启':'关闭'}`;focus();};$('focus').onclick=focus;
+$('startStage').onchange=()=>{core?._th07_ai_start_stage?.(+$('startStage').value);focus();};
 $('horizon').oninput=$('beam').oninput=configure;
 $('strength').onchange=()=>{
   const preset=strengths[$('strength').value];
@@ -123,7 +126,7 @@ configureSwitch();
 setInterval(()=>{
   try{
     const m=$('game').contentWindow.Module;if(!m?._th07_ai_metric){$('status').textContent='正在加载妖妖梦资源…';return;}
-    if(core!==m){core=m;core._th07_ai_enable(+enabled);core._th07_ai_team_mode(+$('teamMode').value);configure();configureAction();configureBomb();configureInput();configureSwitch();}
+    if(core!==m){core=m;core._th07_ai_start_stage?.(+$('startStage').value);core._th07_ai_enable(+enabled);core._th07_ai_team_mode(+$('teamMode').value);configure();configureAction();configureBomb();configureInput();configureSwitch();}
     const get=i=>core._th07_ai_metric(i);enabled=!!get(0);$('toggle').textContent=`AI：${enabled?'开启':'关闭'}`;
     syncTeamControls();
     $('status').textContent=`${!enabled?'AI 已关闭':!get(1)?'等待游戏／暂停中':get(23)?'AI 正在救援你':$('teamMode').value==='0'&&!get(22)?'AI 正在自主作战':'AI 正在与你并肩作战'}\n你：残机 ${get(12)} · 雷 ${get(17)}\nAI：残机 ${get(13)} · 雷 ${get(18)}`;

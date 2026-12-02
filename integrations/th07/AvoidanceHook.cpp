@@ -35,6 +35,8 @@ namespace {
 using namespace eagler::ai;
 constexpr int controlledSlot=1,teammateSlot=0;
 u32 decisionFrame(){return g_GameManager.framesThisStage;}
+int selectedStartStage=0;
+int runStartStage=0;
 Planner planner;
 InputDelay inputDelay;
 int requestedHorizon=12,actionRemaining=0;
@@ -405,6 +407,26 @@ std::uint16_t Th07Ai::filter(std::uint16_t input){
     if(updateBomb())cached|=TH_BUTTON_BOMB;
     return apply(deliverInput(cached));
 }
+bool Th07Ai::applyStartingStage(){
+    const bool fromMenu = g_Supervisor.wantedState == SUPERVISOR_STATE_MAINMENU &&
+                          g_Supervisor.curState == SUPERVISOR_STATE_GAMEMANAGER;
+    if (fromMenu) {
+        runStartStage = 0;
+        if (g_GameManager.replay || g_GameManager.practice || g_GameManager.difficulty >= DIFF_EXTRA)
+            return false;
+        runStartStage = selectedStartStage;
+    } else if (g_Supervisor.curState != SUPERVISOR_STATE_RESTART_FROM_BEGINNING) {
+        return false;
+    }
+    if (runStartStage <= 1) return false;
+
+    // The normal initializer advances the stage number before loading it.
+    g_GameManager.currentStage = runStartStage - 1;
+    if (runStartStage == 7) g_GameManager.difficulty = DIFF_EXTRA;
+    if (runStartStage == 8) g_GameManager.difficulty = DIFF_PHANTASM;
+    return true;
+}
+
 void Th07Ai::configureSession(){
 #ifdef TH_ENABLE_MULTIPLAYER_GAMEPLAY
     if(g_GameManager.replay||g_GameManager.demo)return;
@@ -477,6 +499,9 @@ void Th07Ai::commitLocal(std::uint16_t humanInput){
 #endif
 }
 extern "C" {
+AI_EXPORT void th07_ai_start_stage(int stage){
+    if (stage >= 0 && stage <= 8) selectedStartStage = stage;
+}
 AI_EXPORT void th07_ai_enable(int value){enabled=value!=0;planner.reset();resetBomb();resetInput();resetAction();lastFrame=std::numeric_limits<u32>::max();}
 AI_EXPORT void th07_ai_action_duration(int frames){
     auto s=planner.settings();s.actionFrames=std::clamp(frames,1,12);

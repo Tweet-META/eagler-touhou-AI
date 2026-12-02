@@ -72,6 +72,11 @@ let managerText=(await readFile(manager,'utf8')).replaceAll('\r\n','\n');
 const seed='    g_Rng.generationCount = 0;';
 if(!managerText.includes(seed))throw new Error('TH06 stage setup seam changed');
 managerText='#include "AvoidanceHook.hpp"\n'+managerText.replace(seed,'    Th06Ai::configureSession();\n'+seed);
+const prepareStart='    PracticeRuntime::PrepareStart(*mgr);';
+const previousClear='    if (g_GameManager.isInReplay == 0)\n    {\n        clrdIdx = g_GameManager.CharacterShotType();';
+if(!managerText.includes(prepareStart)||!managerText.includes(previousClear))throw new Error('TH06 starting stage seam changed');
+managerText=managerText.replace(prepareStart,prepareStart+'\n    const bool previewJump = Th06Ai::applyStartingStage();')
+  .replace(previousClear,previousClear.replace('if (','if (!previewJump && '));
 const practiceStart='    PracticeRuntime::ApplyInitialState(*mgr, true);';
 if(!managerText.includes(practiceStart))throw new Error('TH06 practice resource setup seam changed');
 managerText=managerText.replace(practiceStart,practiceStart+'\n    Th06Ai::resetPracticeResources();');

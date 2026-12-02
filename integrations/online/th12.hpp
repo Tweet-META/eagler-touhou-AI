@@ -30,6 +30,38 @@ inline CollectionTrack predictTh12Token(const th12::item_system::Entity& item, f
     return track;
 }
 
+inline bool th12ShotRisksUfo(const th12::multiplayer::Pilot& pilot, const th12::Loadout& loadout,
+                            const th12::Enemy& ufo) {
+    const int level = std::clamp(pilot.resources.power / loadout.powerStep, 0, loadout.maxLevel);
+    // Check either movement speed: focus can change on the same input as fire.
+    for (const int group : {level, level + loadout.maxLevel + 1}) {
+        if (group >= int(loadout.groups.size())) continue;
+        for (const auto& shot : loadout.groups[group]) {
+            // Homing and Sanae A's turning shots can hit outside the launch lane.
+            if (shot.update == 1 || shot.update == 3) return true;
+            const auto* option = shot.option && shot.option <= pilot.playerMotion.count
+                ? &pilot.playerMotion.options[shot.option - 1] : nullptr;
+            const float x = (option ? option->x : pilot.px) / 128.f + shot.x;
+            const float y = (option ? option->y : pilot.py) / 128.f + shot.y;
+            const float padding = shot.extraCallback == 1 ? 40.f : 16.f;
+            const float halfWidth = (ufo.hitWidth + shot.w) * .5f + padding;
+            const float halfHeight = (ufo.hitHeight + shot.h) * .5f + padding;
+            const float dx = shot.type == 2 ? 0.f : std::cos(shot.angle);
+            const float dy = shot.type == 2 ? -1.f : std::sin(shot.angle);
+            float first = 0, last = 540;
+            const auto crossesAxis = [&](float delta, float direction, float half) {
+                if (std::abs(direction) < .0001f) return std::abs(delta) <= half;
+                const float a = (delta - half) / direction, b = (delta + half) / direction;
+                first = std::max(first, std::min(a, b));
+                last = std::min(last, std::max(a, b));
+                return first <= last;
+            };
+            if (crossesAxis(ufo.x - x, dx, halfWidth) && crossesAxis(ufo.y - y, dy, halfHeight)) return true;
+        }
+    }
+    return false;
+}
+
 inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned captureFrame,
                         bool playing) {
     using namespace th12;
@@ -80,10 +112,16 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
                 else out.box(center, {appearance.hitbox * .5f, appearance.hitbox * .5f}, velocity);
             }
             out.boss = primaryBoss() != nullptr;
+            constexpr int fourSeconds = 4 * 60;
+            const bool waitingForUfoFill = ufoManager.phase == ufo_system::Phase::Active &&
+                ufoManager.fill < 1 && ufoManager.duration - ufoManager.age > fourSeconds;
+            const Enemy* protectedUfo = nullptr;
             for (const auto& object : enemies) {
                 const auto& enemy = *object;
                 if (!enemy.active) continue;
-                if (!enemy.hidden && !enemy.controller && !enemy.invincible && enemy.life > 0)
+                if (waitingForUfoFill && enemy.isUfo && enemy.id == ufoManager.enemyId)
+                    protectedUfo = &enemy;
+                else if (!enemy.hidden && !enemy.controller && !enemy.invincible && enemy.life > 0)
                     out.target({enemy.x, enemy.y}, enemy.hitWidth * .5f);
                 if (!(enemy.flags & (2 | 32 | 0x2000000)) && !enemy.bodyImmunityTicks && enemy.bodyWidth > 0) {
                     // Enemy body contact uses the SHT radius rather than the bullet radius.
@@ -95,6 +133,8 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
                     out.add(body);
                 }
             }
+            if (protectedUfo)
+                out.holdFire = world.targetCount == 0 || th12ShotRisksUfo(pilot, shot, *protectedUfo);
             for (const auto* object : laserManager.ordered()) {
                 const auto& laser = object->state;
                 if (laser.phase == laser::Phase::Removed || laser.phase == laser::Phase::Retiring) continue;

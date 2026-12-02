@@ -3,6 +3,7 @@ import {access, copyFile, cp, mkdir, readFile, readdir, writeFile} from 'node:fs
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {packageExtension} from './package-extension.mjs';
+import {patchNativePreviewStages} from './patch-preview-stages.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const option = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -152,6 +153,7 @@ if (preview) {
     }`);
 }
 await writeFile(ownerPath, replaceOnce(hooked, port.input, patch));
+if (preview) await patchNativePreviewStages(stage, game);
 await copyFile(path.join(root, 'include/eagler/ai/Planner.hpp'), path.join(ownerDir, 'Planner.hpp'));
 await copyFile(path.join(root, 'include/eagler/ai/InputDelay.hpp'), path.join(ownerDir, 'InputDelay.hpp'));
 await copyFile(path.join(root, 'integrations/online/Seat.hpp'), path.join(ownerDir, 'Seat.hpp'));

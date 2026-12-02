@@ -35,7 +35,7 @@ struct Snapshot {
     std::optional<Vec2> teammate;
     CollectionTrack collectionTarget;
     std::array<CollectionTrack, Planner::MaxCollectionBarriers> collectionBarriers;
-    bool boss = false, canBomb = false;
+    bool boss = false, canBomb = false, holdFire = false;
 
     void reset() {
         world = {};
@@ -44,7 +44,7 @@ struct Snapshot {
         world.targets = targets.data();
         teammate.reset();
         world.collectionBarriers = collectionBarriers.data();
-        boss = canBomb = false;
+        boss = canBomb = holdFire = false;
     }
     void add(Hazard hazard) {
         if (world.hazardCount == hazards.size()) world.incomplete = true;
@@ -128,6 +128,7 @@ struct Seat {
         auto& world = snapshot.world;
         auto config = settings;
         config.horizon = std::max(config.horizon, config.actionFrames);
+        if (snapshot.holdFire) config.fire = false;
         if (snapshot.teammate) {
             const Vec2 teammate = *snapshot.teammate;
             if (team == 0) {
@@ -175,6 +176,7 @@ struct Seat {
         if (autoBomb && snapshot.canBomb && (result.flags & NoSafePath) && !(result.flags & (BudgetExhausted | CollectionLimited)))
             next |= Buttons::bomb;
         if (!autoBomb || !snapshot.canBomb) delay.cancelButtons(Buttons::bomb);
+        if (snapshot.holdFire) delay.cancelButtons(Buttons::shoot);
         auto delivered = delay.tick(next);
         if (world.collectionBarrierCount) {
             const auto planned = buttons.decodeMovement(delivered);

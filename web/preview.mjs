@@ -7,11 +7,23 @@ const games = {
     th15:{name:'绀珠传', characters:['博丽灵梦','雾雨魔理沙','东风谷早苗','铃仙'], shots:1},
 };
 const protocol = 'eagler-touhou/1';
+const storyStages = ['1 面', '2 面', '3 面', '4 面', '5 面', '6 面'];
+const th08Stages = ['1 面', '2 面', '3 面', '4A 面', '4B 面', '5 面', 'Final A', 'Final B'];
 let session = null, nextEpoch = 0;
 const requests = new Map();
 for (const [id, game] of Object.entries(games)) $('title').add(new Option(game.name,id));
 const requested = new URL(location.href).searchParams.get('game');
 if (games[requested]) $('title').value = requested;
+function stageOptions(reset = false) {
+    const select = $('stage');
+    const previous = select.value;
+    const th08 = $('title').value === 'th08';
+    const isExtra = $('difficulty').value === '4';
+    const labels = isExtra ? ['Extra'] : th08 ? th08Stages : storyStages;
+    const first = isExtra ? (th08 ? 8 : 7) : (th08 ? 0 : 1);
+    select.replaceChildren(...labels.map((label, index) => new Option(label, first + index)));
+    if (!reset && Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+}
 function selections() {
     const game = games[$('title').value];
     for (const id of ['human','partner']) {
@@ -23,9 +35,11 @@ function selections() {
     }
     $('partner').selectedIndex = game.shots;
     $('ufoSystem').hidden=$('ufoHint').hidden=$('title').value!=='th12';
+    stageOptions(true);
 }
 selections();
 $('title').onchange = selections;
+$('difficulty').onchange = () => stageOptions();
 function controls(message) {
     return $('game').contentWindow.__eaglerAiControls?.(message);
 }
@@ -121,6 +135,7 @@ addEventListener('message',async event=>{
     try {
         keyboardMapping(current);
         const runtime = $('game').contentWindow;
+        runtime.__eaglerPreviewStartStage = current.stage;
         runtime.__eaglerApplyPreviewControls = () => {
             if (session !== current) throw Error('游戏已切换');
             applyAiSettings(current);
@@ -145,24 +160,28 @@ addEventListener('message',async event=>{
     } catch(error){$('status').textContent=error.message;}
 });
 $('start').onclick=async()=>{
+    const epoch = ++nextEpoch;
     try{
         for(const waiter of requests.values()){clearTimeout(waiter.timer);waiter.reject(Error('重新开始'));}
         requests.clear();
         const game=$('title').value;
+        const difficulty = +$('difficulty').value;
+        const stage = +$('stage').value;
+        const loadouts=['human','partner'].map(id=>{const [character,shot]=$(id).value.split(',').map(Number);return {character,shot};});
         const response=await fetch('./previews/'+game+'/preview.json');
         if(!response.ok)throw Error('此作品的本地运行包尚未准备好');
         const metadata=await response.json();
-        const loadouts=['human','partner'].map(id=>{const [character,shot]=$(id).value.split(',').map(Number);return {character,shot};});
-        session={game,metadata,epoch:++nextEpoch,options:{
-            netplayMode:'lan',netplayUrl:'ws://127.0.0.1/?room='+game+'mp-local&run='+nextEpoch,
-            netplayPlayer:0,netplayPlayerCount:2,netplayDifficulty:+$('difficulty').value,
+        if (epoch !== nextEpoch) return;
+        session={game,stage,metadata,epoch,options:{
+            netplayMode:'lan',netplayUrl:'ws://127.0.0.1/?room='+game+'mp-local&run='+epoch,
+            netplayPlayer:0,netplayPlayerCount:2,netplayDifficulty:difficulty,
             netplaySeed:Math.floor(Math.random()*65536),netplayLoadouts:loadouts,
             netplayInputDelay:0,netplayInputDelayAuto:false,netplayAdonisMode:0,
-            netplayPredictionLimit:12,netplayPredictionReserve:2,
+            netplayPredictionLimit:game==='th08'?8:12,netplayPredictionReserve:2,
         }};
         $('status').textContent='少女祈祷中…';
         $('game').src='./previews/'+game+'/'+game+'.html?hosted=1&managedData=1&runtimeEpoch='+session.epoch+'&runtimeVariant=multiplayer&gameGeneration=local';
-    }catch(error){$('status').textContent=error.message;}
+    }catch(error){if (epoch === nextEpoch) $('status').textContent=error.message;}
 };
 function key(event,down) {
     if(!session||event.target.closest?.('input,select,textarea,button,summary'))return;

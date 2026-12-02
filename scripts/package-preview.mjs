@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {cp, copyFile, mkdir, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
+import {patchPackagedPreviewStages} from './patch-preview-stages.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const option = name => process.argv.find(value => value.startsWith('--' + name + '='))?.slice(name.length + 3);
@@ -35,6 +36,7 @@ await new Promise((resolve, reject) => {
     child.once('error', reject);
     child.once('exit', code => code === 0 ? resolve() : reject(Error('Preview packaging exited ' + code)));
 });
+await patchPackagedPreviewStages(packaged, game);
 await cp(packaged, output, {recursive:true});
 await mkdir(path.join(output, 'private'), {recursive:true});
 await copyFile(assets.archive, path.join(output, 'private/game.data'));

@@ -66,7 +66,10 @@ const manager=path.join(stage,'src/GameManager.cpp');
 let managerText=(await readFile(manager,'utf8')).replaceAll('\r\n','\n');
 const seed='    PracticeRuntime::PrepareStart(*arg);';
 if(!managerText.includes(seed))throw new Error('TH07 stage setup seam changed');
-managerText='#include "AvoidanceHook.hpp"\n'+managerText.replace(seed,seed+'\n    Th07Ai::configureSession();');
+const previousClear='    if (!g_GameManager.replay)\n    {\n        shotTypeAndChar = g_GameManager.shotTypeAndCharacter;';
+if(!managerText.includes(previousClear))throw new Error('TH07 starting stage seam changed');
+managerText='#include "AvoidanceHook.hpp"\n'+managerText.replace(seed,seed+'\n    const bool previewJump = Th07Ai::applyStartingStage();\n    Th07Ai::configureSession();')
+  .replace(previousClear,previousClear.replace('if (','if (!previewJump && '));
 const practiceStart='    PracticeRuntime::ApplyInitialState(*arg, true);';
 if(!managerText.includes(practiceStart))throw new Error('TH07 practice resource setup seam changed');
 managerText=managerText.replace(practiceStart,practiceStart+'\n    Th07Ai::resetPracticeResources();');
