@@ -95,10 +95,13 @@ inline void captureTh12(Netplay::FrameInput& input, unsigned seat, unsigned capt
             out.canBomb = !options.challenge && pilot.resources.bombs > 0 &&
                           !pilot.playerBomb.active && !pilot.invuln && !(pilot.playerFlags & 2u);
             for (unsigned other = 0; other < options.count; ++other) {
+                if (other == seat) continue;
                 const auto& peer = pilots[other];
-                if (other != seat && !peer.ghost && peer.playerState == 1) {
-                    out.teammate = Vec2{peer.px / 128.f, peer.py / 128.f};
-                    break;
+                const Vec2 position{peer.px / 128.f, peer.py / 128.f};
+                if (peer.ghost) {
+                    if (pilot.resources.lives > 0) out.rescue(position);
+                } else if (!out.teammate && peer.playerState == 1) {
+                    out.teammate = position;
                 }
             }
             for (const auto& projectile : bullets) {

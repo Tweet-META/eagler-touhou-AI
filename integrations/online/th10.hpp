@@ -19,15 +19,21 @@ inline void captureTh10(Netplay::FrameInput& input, const th10::browser::World& 
             world.goal = {0, 368};
             world.player.position = {player.position.x, player.position.y};
             world.player.boxHalfSize = Vec2{player.hitbox_half_size.x, player.hitbox_half_size.y};
-            world.player.fastSpeed = player.fast_speed * .01f * rate;
-            world.player.slowSpeed = (player.focus_timer.current < 4 ? player.fast_speed : player.slow_speed) * .01f * rate;
+            const auto speed = [&](int value) { return int(float(value) * rate) * .01f; };
+            const bool canFocus = player.focus_timer.current >= 4 && actors.enemies && actors.enemies->count != 0;
+            world.player.fastSpeed = speed(player.fast_speed);
+            world.player.slowSpeed = speed(canFocus ? player.slow_speed : player.fast_speed);
+            world.player.diagonalSpeeds = Vec2{speed(player.fast_diagonal),
+                speed(canFocus ? player.slow_diagonal : player.fast_diagonal)};
             world.player.invulnerableFrames = std::max(0, player.invulnerability.current - 1);
             out.canBomb = pilot.bomb && !pilot.bomb->active && pilot.game.power >= 20 && !player.invulnerability.current;
             for (unsigned other = 0; other < game.player_count; ++other) {
                 const auto* peer = game.pilots[other].player;
-                if (other != seat && peer && peer->state == 1) {
+                if (other == seat || !peer) continue;
+                if (peer->state == 3) {
+                    if (pilot.game.lives > 0) out.rescue({peer->position.x, peer->position.y});
+                } else if (!out.teammate && peer->state == 1) {
                     out.teammate = Vec2{peer->position.x, peer->position.y};
-                    break;
                 }
             }
             if (actors.bullets) for (const auto& bullet : actors.bullets->pool) {

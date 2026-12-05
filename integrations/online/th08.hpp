@@ -19,20 +19,28 @@ inline void captureTh08(Netplay::FrameInput& input, const th08::GameplayScene& g
             world.goal = {min.x + extent.x * .5f, min.y + extent.y - 64};
             world.player.position = {motion.position.x, motion.position.y};
             world.player.boxHalfSize = Vec2{motion.half_boxes[0].x, motion.half_boxes[0].y};
-            const float multiplier = std::min(motion.multiplier.x, motion.multiplier.y);
+            const float multiplier = std::min(motion.multiplier.x, motion.multiplier.y) * pilot.timing.rate;
             world.player.fastSpeed = pilot.profile(false).normal_speed * multiplier;
             world.player.slowSpeed = pilot.profile(true).focus_speed * multiplier;
+            world.player.diagonalSpeeds = Vec2{pilot.profile(false).normal_diagonal * multiplier,
+                pilot.profile(true).focus_diagonal * multiplier};
             world.player.invulnerableFrames = std::max(0, std::max(state.life.state == 3 ? state.life.timer.current : 0,
                                                                state.life.team_bomb_protection.current) - 1);
             out.canBomb = state.life.state == 0 && !state.bomb.active && !state.bomb.cooldown &&
                           !state.context.challenge_mode && state.context.bombs > 0;
+            const auto* resources = game.roster.seats[seat].resources;
+            const bool canRescue = resources && resources->lives >= 1 && !state.input.gui_blocked &&
+                !(game.globals.game_flags & 0x460);
             for (unsigned peer = 0; peer < game.roster.count; ++peer) {
-                if (peer == seat || !game.roster.eligible(peer)) continue;
+                if (peer == seat || !game.roster.seats[peer].player) continue;
                 const auto& other = game.roster.seats[peer].player->status();
-                if (other.life.state != 0 && other.life.state != 3) continue;
                 const auto& p = other.motion.movement.position;
-                out.teammate = Vec2{p.x, p.y};
-                break;
+                if (game.cooperation.seats[peer].spirit) {
+                    if (canRescue) out.rescue({p.x, p.y});
+                } else if (!out.teammate && game.roster.eligible(peer) &&
+                           (other.life.state == 0 || other.life.state == 3)) {
+                    out.teammate = Vec2{p.x, p.y};
+                }
             }
             for (const auto& bullet : game.projectile_pool.bullets) {
                 if (bullet.state != 1 || bullet.reisen_illusion) continue;

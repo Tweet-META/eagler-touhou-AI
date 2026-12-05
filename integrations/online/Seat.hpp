@@ -34,6 +34,7 @@ struct Snapshot {
     std::array<AttackTarget, Planner::MaxTargets> targets;
     std::array<GrazeTarget, Planner::MaxGrazeTargets> grazeTargets;
     std::optional<Vec2> teammate;
+    std::optional<Vec2> rescueTarget;
     CollectionTrack collectionTarget;
     std::array<CollectionTrack, Planner::MaxCollectionBarriers> collectionBarriers;
     bool boss = false, canBomb = false, holdFire = false;
@@ -45,6 +46,7 @@ struct Snapshot {
         world.targets = targets.data();
         world.grazeTargets = grazeTargets.data();
         teammate.reset();
+        rescueTarget.reset();
         world.collectionBarriers = collectionBarriers.data();
         boss = canBomb = holdFire = false;
     }
@@ -92,6 +94,14 @@ struct Snapshot {
         if (world.collectionBarrierCount == collectionBarriers.size()) { world.incomplete = true; return; }
         collectionBarriers[world.collectionBarrierCount++] = track;
     }
+    float distanceToRescue(Vec2 from) const {
+        const float dx = from.x - rescueTarget->x, dy = from.y - rescueTarget->y;
+        return dx * dx + dy * dy;
+    }
+    void rescue(Vec2 position) {
+        const float dx = position.x - world.player.position.x, dy = position.y - world.player.position.y;
+        if (!rescueTarget || dx * dx + dy * dy < distanceToRescue(world.player.position)) rescueTarget = position;
+    }
 };
 
 struct Seat {
@@ -105,6 +115,7 @@ struct Seat {
     int remaining = 0, team = 0, local = -1, splitSide = 0;
     int ufoMode = 0;
     bool enabled = false, active = false, autoBomb = true, followAttack = false;
+    bool rescuing = false, lastFocus = false;
     double elapsed = 0;
 
     void reset() {
@@ -113,6 +124,7 @@ struct Seat {
         remaining = 0;
         followCount = nextFollow = 0;
         splitSide = 0;
+        rescuing = lastFocus = false;
         active = false;
     }
     template<class Frame, class Read>
@@ -129,9 +141,30 @@ struct Seat {
         active = true;
         auto& world = snapshot.world;
         auto config = settings;
+        const bool wantsRescue = snapshot.rescueTarget.has_value();
+        if (wantsRescue != rescuing) {
+            rescuing = wantsRescue;
+            remaining = 0;
+            delay.reset();
+            planner.reset();
+        }
+        // The titles require five focus presses without firing, at a range of twenty pixels.
+        constexpr float tapRange = 17.f, deliveryRange = 18.5f;
+        const bool tapRescue = rescuing && snapshot.distanceToRescue(world.player.position) <= tapRange * tapRange;
+        if (rescuing) config.actionFrames = 1;
         config.horizon = std::max(config.horizon, config.actionFrames);
-        if (snapshot.holdFire) config.fire = false;
-        if (snapshot.teammate) {
+        if (snapshot.holdFire || tapRescue) config.fire = false;
+        if (rescuing) {
+            const auto target = *snapshot.rescueTarget;
+            world.formationGoal = {std::clamp(target.x, world.bounds.left, world.bounds.right),
+                                   std::clamp(target.y, world.bounds.top, world.bounds.bottom)};
+            world.formationWeight = {.22f, .22f};
+            world.formationSlack = {2, 2};
+            world.pickupCount = world.targetCount = world.grazeTargetCount = 0;
+            world.collectionTarget = nullptr;
+            config.edgeWeight = 0;
+            if (tapRescue) world.requiredFirstFocus = lastFocus ? 0 : 1;
+        } else if (snapshot.teammate) {
             const Vec2 teammate = *snapshot.teammate;
             if (team == 0) {
                 follow[nextFollow] = teammate;
@@ -166,7 +199,13 @@ struct Seat {
         world.commitFirstAction = true;
         world.committedAction = heldAction;
         world.committedFrames = remaining;
-        const auto result = planner.decide(world);
+        auto result = planner.decide(world);
+        if (tapRescue && (result.flags & NoSafePath) && !(result.flags & (BudgetExhausted | InvalidWorld | IncompleteWorld))) {
+            // A gesture must yield when that speed cannot take a safe route.
+            world.requiredFirstFocus = -1;
+            auto escape = planner.decide(world);
+            if (escape.safeFrames > result.safeFrames) result = escape;
+        }
         elapsed = emscripten_get_now() - start;
         if (result.flags & (IncompleteWorld | InvalidWorld | Inactive)) { reset(); return; }
         if (!remaining) {
@@ -174,22 +213,28 @@ struct Seat {
             remaining = config.actionFrames;
         }
         --remaining;
-        auto next = buttons.encode(heldAction | (result.buttons & Fire));
+        bool fire = result.buttons & Fire;
+        if (tapRescue && !snapshot.holdFire && settings.fire && (!result.safeFrames ||
+            snapshot.distanceToRescue(result.destination) > deliveryRange * deliveryRange)) fire = true;
+        auto next = buttons.encode(heldAction | (fire ? Fire : 0u));
         if (autoBomb && snapshot.canBomb && (result.flags & NoSafePath) && !(result.flags & (BudgetExhausted | CollectionLimited)))
             next |= Buttons::bomb;
         if (!autoBomb || !snapshot.canBomb) delay.cancelButtons(Buttons::bomb);
         if (snapshot.holdFire) delay.cancelButtons(Buttons::shoot);
-        auto delivered = delay.tick(next);
+        // Rescue presses must follow the live ghost state and must not survive in the input queue.
+        auto delivered = rescuing ? next : delay.tick(next);
         if (world.collectionBarrierCount) {
             const auto planned = buttons.decodeMovement(delivered);
             const auto safe = planner.avoidCollectionOnDelivery(world, planned);
             if (safe != planned) {
                 delivered = (delivered & ~buttons.movementMask()) | buttons.encode(safe);
+                if (tapRescue && !snapshot.holdFire && settings.fire) delivered |= Buttons::shoot;
                 delay.reset();
                 remaining = 0;
             }
             elapsed = emscripten_get_now() - start;
         }
+        lastFocus = (delivered & buttons.focus) != 0;
         input = Frame((input.buttons & ~buttons.mask()) | delivered);
     }
 };

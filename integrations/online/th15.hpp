@@ -169,16 +169,19 @@ inline void captureTh15(Netplay::FrameInput& input, th15::GameBattle& game, cons
                 stepSpeed(canFocus ? motion.focus_diagonal_speed : motion.normal_diagonal_speed)};
             world.player.invulnerableFrames = std::max(0, player.life.invulnerability.current - 1);
             out.canBomb = pilot.session.bombs > 0 && pilot.allow_bomb() && !player.life.invulnerability.current;
+            constexpr unsigned transferBlocked = 4 | 0x70 | 0x4000 | 0x10000;
+            const bool canRescue = pilot.session.extra_lives > 0 && !(game.frame_state().game_flags & transferBlocked);
             for (unsigned other = 0; other < game.mp_options.seat_count; ++other) {
                 const auto* peer = game.pilots[other].get();
-                if (other != seat && peer && peer->alive()) {
-                    const auto& position = peer->player->motion.position;
-                    out.teammate = Vec2{position.x, position.y};
-                    break;
-                }
+                if (other == seat || !peer || !peer->player) continue;
+                const auto& position = peer->player->motion.position;
+                if (peer->ghost && canRescue) out.rescue({position.x, position.y});
+                if (!out.teammate && peer->alive()) out.teammate = Vec2{position.x, position.y};
             }
             Th15GrazeCandidates graze;
-            const bool wantsGraze = th15ActiveGraze && player.life.invulnerability.current <= 0 &&
+            constexpr int chapterGrazeGoal = 300;
+            const bool wantsGraze = th15ActiveGraze && game.score.graze_chapter < chapterGrazeGoal && !out.rescueTarget &&
+                player.life.invulnerability.current <= 0 &&
                 !player.frame.collision.bomb_active && rate > 0 && std::isfinite(rate) &&
                 std::abs(motion.external_velocity.x) < .01f && std::abs(motion.external_velocity.y) < .01f;
             const auto& bullets = game.bullet_scene->manager;

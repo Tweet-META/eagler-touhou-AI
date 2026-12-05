@@ -10,7 +10,7 @@ inline void captureTh11(Netplay::FrameInput& input, const th11::GameSession& ses
     playing = playing && game && game->mp_enabled && !game->mp_paused && !game->mp_finished &&
         !game->transitioning && (!game->dialogue || !game->dialogue->active) &&
         session.state.phase == th11::GameSessionPhase::stage;
-    aiSeat.capture(input, {16, 32, 64, 128}, seat, frame, session.state.stage, playing,
+    aiSeat.capture(input, {16, 32, 64, 128, 8}, seat, frame, session.state.stage, playing,
         [&](Snapshot& out) {
             if (seat >= game->mp_options.seat_count || !game->pilots[seat]) return false;
             const auto& pilot = *game->pilots[seat];
@@ -25,18 +25,24 @@ inline void captureTh11(Netplay::FrameInput& input, const th11::GameSession& ses
             world.player.position = {motion.position.x, motion.position.y};
             world.player.boxHalfSize = Vec2{player.state.hit_half.x, player.state.hit_half.y};
             world.player.orthogonalCircleRadius = collision.radius;
-            world.player.fastSpeed = motion.normal_speed / 128.f * rate;
-            world.player.slowSpeed = motion.focus_speed / 128.f * rate;
+            const auto speed = [&](int value) { return int(float(double(value) * rate)) / 128.f; };
+            const bool canFocus = motion.transition_timer >= 4 && game->enemies.count != 0;
+            world.player.fastSpeed = speed(motion.normal_speed);
+            world.player.slowSpeed = speed(canFocus ? motion.focus_speed : motion.normal_speed);
+            world.player.diagonalSpeeds = Vec2{speed(motion.normal_diagonal),
+                speed(canFocus ? motion.focus_diagonal : motion.normal_diagonal)};
             world.player.invulnerableFrames = std::max(0, collision.invincibility_frames - 1);
             out.canBomb = !game->mp_options.challenge && pilot.bomb && !pilot.bomb->state.active &&
                           pilot.economy.power_step > 0 && pilot.economy.power >= pilot.economy.power_step &&
                           !collision.invincibility_frames;
             for (unsigned other = 0; other < game->mp_options.seat_count; ++other) {
                 const auto* peer = game->pilots[other].get();
-                if (other != seat && peer && peer->alive()) {
-                    const auto& position = peer->player->motion.state.position;
+                if (other == seat || !peer || !peer->player) continue;
+                const auto& position = peer->player->motion.state.position;
+                if (peer->ghost) {
+                    if (game->stage_active && pilot.economy.lives > 0) out.rescue({position.x, position.y});
+                } else if (!out.teammate && peer->alive()) {
                     out.teammate = Vec2{position.x, position.y};
-                    break;
                 }
             }
             for (unsigned i = 0; i < game->bullets.capacity; ++i) {

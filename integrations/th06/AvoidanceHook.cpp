@@ -49,10 +49,13 @@ std::uint32_t heldAction=Focus;
 bool actionTickValid=false;
 u32 actionTickFrame=0,actionTickStage=0;
 void resetAction(){actionRemaining=0;heldAction=Focus;actionTickValid=false;}
-std::uint32_t takeAction(std::uint32_t wanted){
+std::uint32_t takeAction(std::uint32_t wanted, bool rescueTap){
     const u32 frame=decisionFrame(),stage=u32(g_GameManager.currentStage);
     if(actionTickValid&&frame==actionTickFrame&&stage==actionTickStage)return heldAction;
-    if(!actionRemaining){heldAction=wanted&(Focus|Left|Right|Up|Down);actionRemaining=planner.settings().actionFrames;}
+    if(!actionRemaining||rescueTap){
+        heldAction=wanted&(Focus|Left|Right|Up|Down);
+        actionRemaining=rescueTap?1:planner.settings().actionFrames;
+    }
     --actionRemaining;actionTickValid=true;actionTickFrame=frame;actionTickStage=stage;
     return heldAction;
 }
@@ -93,16 +96,28 @@ bool humanUnavailable(){
     return false;
 #endif
 }
-bool rescueWanted(){
+const ::Player* rescuePlayer(){
 #ifdef TH_ENABLE_MULTIPLAYER_GAMEPLAY
     const auto& ai=g_Players[controlledSlot];
-    return MultiplayerGameplay::IsMultiplayer()&&MultiplayerGameplay::IsPlayerActive(teammateSlot)&&
-        g_Players[teammateSlot].chainCalc&&g_Players[teammateSlot].playerState==PLAYER_STATE_REVIVABLE&&GetPlayerLives(controlledSlot)>0&&
-        ai.chainCalc&&(ai.playerState==PLAYER_STATE_ALIVE||ai.playerState==PLAYER_STATE_INVULNERABLE);
+    if(!MultiplayerGameplay::IsMultiplayer()||!ai.chainCalc||GetPlayerLives(controlledSlot)<=0||
+       (ai.playerState!=PLAYER_STATE_ALIVE&&ai.playerState!=PLAYER_STATE_INVULNERABLE))return nullptr;
+    const ::Player* closest=nullptr;
+    float distanceSquared=std::numeric_limits<float>::infinity();
+    for(int seat=0;seat<MultiplayerGameplay::GetPlayerCount();++seat){
+        const auto& peer=g_Players[seat];
+        if(seat==controlledSlot||!MultiplayerGameplay::IsPlayerActive(seat)||
+           MultiplayerGameplay::IsPlayerTemporarilyAbsent(seat)||!peer.chainCalc||
+           peer.playerState!=PLAYER_STATE_REVIVABLE)continue;
+        const float dx=ai.positionCenter.x-peer.positionCenter.x,dy=ai.positionCenter.y-peer.positionCenter.y;
+        const float distance=dx*dx+dy*dy;
+        if(distance<distanceSquared){distanceSquared=distance;closest=&peer;}
+    }
+    return closest;
 #else
-    return false;
+    return nullptr;
 #endif
 }
+bool rescueWanted(){return rescuePlayer()!=nullptr;}
 bool teamWeightsLocked(){return rescueWanted()||(teamMode==0&&!humanUnavailable());}
 bool attackWeightLocked(){return rescueWanted()||(!preserveFollowAttack&&teamMode==0&&!humanUnavailable());}
 bool edgeWeightLocked(){return teamWeightsLocked()||(teamMode==1&&!g_Gui.BossPresent());}
@@ -177,11 +192,13 @@ bool updateBomb(){
         !(result.flags&(BudgetExhausted|IncompleteWorld|InvalidWorld|Inactive));
     return bombPulse;
 }
-std::uint16_t deliverInput(std::uint16_t wanted){
+std::uint16_t deliverInput(std::uint16_t wanted, bool immediate){
     const u32 frame=decisionFrame(),stage=u32(g_GameManager.currentStage);
     if(inputTickValid&&(stage!=inputTickStage||frame<inputTickFrame))resetInput();
     const bool bombAllowed=canBomb();
     if(!bombAllowed){inputDelay.cancelButtons(TH_BUTTON_BOMB);wanted&=~TH_BUTTON_BOMB;}
+    // Rescue inputs must land at the position where their movement was checked.
+    if(immediate)return wanted;
     if(!inputTickValid||frame!=inputTickFrame){
         inputTickValid=true;inputTickFrame=frame;inputTickStage=stage;
         deliveredInput=inputDelay.tick(wanted);
@@ -191,17 +208,22 @@ std::uint16_t deliverInput(std::uint16_t wanted){
     return deliveredInput;
 }
 void add(const Hazard& h){if(count<hazards.size())hazards[count++]=h;else overflow=true;}
-void formation(World& w){
+void formation(World& w,const ::Player* rescue){
 #ifdef TH_ENABLE_MULTIPLAYER_GAMEPLAY
     const auto& human=g_Players[teammateSlot];
-    if(rescueWanted()){
+    if(rescue){
         // Approach the drifting ghost using normal movement and collision search.
-        w.formationGoal={std::clamp(human.positionCenter.x,w.bounds.left,w.bounds.right),
-                         std::clamp(human.positionCenter.y,w.bounds.top,w.bounds.bottom)};
+        w.formationGoal={std::clamp(rescue->positionCenter.x,w.bounds.left,w.bounds.right),
+                         std::clamp(rescue->positionCenter.y,w.bounds.top,w.bounds.bottom)};
         w.formationWeight={.08f,.08f};w.formationSlack={3,3};
-        const float dx=w.player.position.x-human.positionCenter.x,dy=w.player.position.y-human.positionCenter.y;
-        if(dx*dx+dy*dy<=18.f*18.f&&!w.committedFrames)
+        const float dx=w.player.position.x-rescue->positionCenter.x,dy=w.player.position.y-rescue->positionCenter.y;
+        // The native gesture counts fresh Focus presses. Plan the next press
+        // or release as one frame while still checking movement for collisions.
+        if(dx*dx+dy*dy<=18.f*18.f){
+            w.committedFrames=0;
+            w.commitFirstAction=false;
             w.requiredFirstFocus=(heldAction&Focus)?0:1;
+        }
         return;
     }
     if(!MultiplayerGameplay::IsMultiplayer()||!MultiplayerGameplay::IsPlayerActive(teammateSlot)||!human.chainCalc||
@@ -222,7 +244,7 @@ void formation(World& w){
         w.formationWeight={.025f,0};w.formationSlack={24,0};
     }
 #else
-    (void)w;
+    (void)w;(void)rescue;
 #endif
 }
 void lasers(float scale,int horizon){
@@ -293,14 +315,18 @@ std::uint16_t Th06Ai::filter(std::uint16_t input){
 #endif
     if(!active){if(wasActive)planner.reset();resetInput();resetAction();wasRescuing=false;wasActive=false;lastFrame=std::numeric_limits<u32>::max();return input;}
     if(actionTickValid&&(actionTickStage!=u32(g_GameManager.currentStage)||decisionFrame()<actionTickFrame))resetAction();
-    const bool rescuing=rescueWanted();
-    if(rescuing!=wasRescuing){resetInput();wasRescuing=rescuing;} // Do not donate again from stale rescue taps.
+    const auto* rescue=rescuePlayer();
+    const bool rescuing=rescue!=nullptr;
+    if(rescuing!=wasRescuing){
+        resetInput();resetAction();lastFrame=std::numeric_limits<u32>::max();
+        wasRescuing=rescuing;
+    }
     applyTeamWeights();
     if(!wasActive||g_GameManager.currentStage!=int(lastStage)||decisionFrame()<lastFrame)planner.reset();
     wasActive=true;
     constexpr std::uint16_t owned=TH_BUTTON_DIRECTION|TH_BUTTON_FOCUS|TH_BUTTON_SHOOT|TH_BUTTON_BOMB;
     const auto apply=[&](std::uint16_t ai){return std::uint16_t((input&~owned)|ai);};
-    if(lastFrame==decisionFrame()&&lastStage==u32(g_GameManager.currentStage))return apply(deliverInput(cached));
+    if(lastFrame==decisionFrame()&&lastStage==u32(g_GameManager.currentStage))return apply(deliverInput(cached,rescuing));
     lastFrame=decisionFrame();lastStage=u32(g_GameManager.currentStage);
     const auto begin=SDL_GetPerformanceCounter();count=0;overflow=false;
     const float scale=g_Supervisor.effectiveFramerateMultiplier;
@@ -327,7 +353,7 @@ std::uint16_t Th06Ai::filter(std::uint16_t input){
         gm.playerMovementAreaTopLeftPos.x+gm.playerMovementAreaSize.x,
         gm.playerMovementAreaTopLeftPos.y+gm.playerMovementAreaSize.y};
     w.goal={(w.bounds.left+w.bounds.right)*.5f,w.bounds.bottom-64};
-    formation(w);
+    formation(w,rescue);
     // Rank once per tick rather than inspect every item inside every route.
     std::array<std::pair<float,Pickup>,513> rankedItems{};std::size_t itemCount=0;
     for(const auto& item:g_ItemManager.items){
@@ -345,7 +371,7 @@ std::uint16_t Th06Ai::filter(std::uint16_t input){
     }
     std::sort(rankedItems.begin(),rankedItems.begin()+itemCount,[](const auto& a,const auto& b){return a.first<b.first;});
     w.pickupCount=std::min(itemCount,pickups.size());
-    if(rescueWanted())w.pickupCount=0;
+    if(rescuing)w.pickupCount=0;
     for(std::size_t j=0;j<w.pickupCount;++j)pickups[j]=rankedItems[j].second;
     w.pickups=pickups.data();
     std::array<std::pair<float,AttackTarget>,257> rankedTargets{};std::size_t enemyCount=0;
@@ -360,7 +386,7 @@ std::uint16_t Th06Ai::filter(std::uint16_t input){
     }
     std::sort(rankedTargets.begin(),rankedTargets.begin()+enemyCount,[](const auto& a,const auto& b){return a.first<b.first;});
     w.targetCount=std::min(enemyCount,targets.size());
-    if(rescueWanted())w.targetCount=0;
+    if(rescuing)w.targetCount=0;
     for(std::size_t j=0;j<w.targetCount;++j)targets[j]=rankedTargets[j].second;
     w.targets=targets.data();
     for(const auto& bullet:g_BulletManager.bullets){
@@ -379,13 +405,24 @@ std::uint16_t Th06Ai::filter(std::uint16_t input){
     }
     lasers(scale,planner.settings().horizon);
     w.hazards=hazards.data();w.hazardCount=count;w.incomplete=overflow;
+    const bool rescueTap=w.requiredFirstFocus>=0;
     result=planner.decide(w);decisions++;
+    if(rescueTap&&(result.flags&NoSafePath)&&!(result.flags&BudgetExhausted)){
+        // Drop the gesture if it prevents finding a way past the bullets.
+        w.requiredFirstFocus=-1;
+        result=planner.decide(w);decisions++;
+    }
     elapsedMs=1000.*double(SDL_GetPerformanceCounter()-begin)/double(SDL_GetPerformanceFrequency());
     if(result.flags&(IncompleteWorld|InvalidWorld)){resetBomb();resetInput();resetAction();cached=input&owned;return input;}
-    cached=map(takeAction(result.buttons)|(result.buttons&Fire));
-    if(rescueWanted())cached&=~TH_BUTTON_SHOOT; // Native life-transfer gesture requires no shooting.
+    cached=map(takeAction(result.buttons,rescueTap)|(result.buttons&Fire));
+    if(rescue&&w.requiredFirstFocus>=0&&result.safeFrames>0){
+        const float dx=result.destination.x-rescue->positionCenter.x,dy=result.destination.y-rescue->positionCenter.y;
+        // Mute only at the checked endpoint near the ghost. Outside this
+        // radius a Focus edge could give a life to a different, living pilot.
+        if(dx*dx+dy*dy<=18.f*18.f)cached&=~TH_BUTTON_SHOOT;
+    }
     if(updateBomb())cached|=TH_BUTTON_BOMB;
-    return apply(deliverInput(cached));
+    return apply(deliverInput(cached,rescuing));
 }
 #ifndef EAGLER_AI_NETPLAY
 bool Th06Ai::applyStartingStage(){
