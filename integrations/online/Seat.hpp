@@ -32,6 +32,7 @@ struct Snapshot {
     std::array<Hazard, Planner::MaxHazards> hazards;
     std::array<Pickup, Planner::MaxPickups> pickups;
     std::array<AttackTarget, Planner::MaxTargets> targets;
+    std::array<GrazeTarget, Planner::MaxGrazeTargets> grazeTargets;
     std::optional<Vec2> teammate;
     CollectionTrack collectionTarget;
     std::array<CollectionTrack, Planner::MaxCollectionBarriers> collectionBarriers;
@@ -42,6 +43,7 @@ struct Snapshot {
         world.hazards = hazards.data();
         world.pickups = pickups.data();
         world.targets = targets.data();
+        world.grazeTargets = grazeTargets.data();
         teammate.reset();
         world.collectionBarriers = collectionBarriers.data();
         boss = canBomb = holdFire = false;

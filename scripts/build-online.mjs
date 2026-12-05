@@ -115,6 +115,19 @@ if (game === 'th15') {
     return laser.kind == LaserKind::moving && (static_cast<const MovingLaser&>(laser).request.transform_parameter & 2);
 }
 ${method}`));
+    const bulletHeader = path.join(directory, 'BulletScene.hpp');
+    const bulletSource = path.join(directory, 'BulletScene.cpp');
+    const viewpoint = 'const MultiplayerGrazeVisual* viewpoint_graze(u32 slot)const noexcept;';
+    await writeFile(bulletHeader, replaceOnce(await readFile(bulletHeader, 'utf8'), viewpoint,
+        viewpoint + '\n    float ai_graze_duration(u32 slot, unsigned seat) const noexcept;'));
+    const viewpointMethod = 'const MultiplayerGrazeVisual* BulletScene::viewpoint_graze';
+    await writeFile(bulletSource, replaceOnce(await readFile(bulletSource, 'utf8'), viewpointMethod,
+        `float BulletScene::ai_graze_duration(u32 slot, unsigned seat) const noexcept {
+    if (slot >= slots.size() || seat >= 3) return 0;
+    const auto& bullet = *slots[slot];
+    return bullet.graze_state.initialized ? bullet.graze_state.duration[seat].fractional : bullet.state.graze_duration.fractional;
+}
+${viewpointMethod}`));
 }
 const hooked = replaceOnce(owner, port.include, `${port.include}\n#include "EaglerAiAdapter.hpp"\n#include "EaglerAiPlanner.inc"`);
 let patch = port.patch;
@@ -191,7 +204,7 @@ const glue = await readFile(loader, 'utf8');
 const exports = WebAssembly.Module.exports(new WebAssembly.Module(await readFile(wasmFile)));
 for (const symbol of ['enable', 'configure', 'metric', 'team_mode', 'follow_attack', 'auto_bomb',
     'action_duration', 'input_delay', 'switch_weight', 'objectives', 'edges', 'danger', 'density',
-    ...(game === 'th12' ? ['ufo_mode'] : [])]) {
+    ...(game === 'th12' ? ['ufo_mode'] : []), ...(game === 'th15' ? ['graze_mode'] : [])]) {
     const name = `eagler_ai_${symbol}`;
     const minified = glue.match(new RegExp(`Module\\["_${name}"\\]=wasmExports\\["([A-Za-z0-9_$]+)"\\]`))?.[1];
     if (!glue.includes(`_${name}`) || !exports.some(entry => entry.name === (minified ?? name) && entry.kind === 'function'))

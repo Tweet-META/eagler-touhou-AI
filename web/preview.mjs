@@ -35,6 +35,7 @@ function selections() {
     }
     $('partner').selectedIndex = game.shots;
     $('ufoSystem').hidden=$('ufoHint').hidden=$('title').value!=='th12';
+    $('grazeSystem').hidden = $('title').value !== 'th15';
     stageOptions(true);
 }
 selections();
@@ -50,6 +51,11 @@ function applyAiSettings(current) {
         {action:'autoBomb',value:$('autoBomb').checked},
     ];
     if (current.game === 'th12') settings.push({action:'ufoMode',value:+$('ufoMode').value});
+    if (current.game === 'th15') {
+        const canGraze = controls({action:'status'})?.systems?.includes('graze');
+        if ($('title').value === 'th15') $('grazeSystem').hidden = !canGraze;
+        if (canGraze) settings.push({action:'grazeMode',value:+$('grazeMode').value});
+    }
     settings.push({action:'enabled',value:$('enabled').checked});
     for (const setting of settings) {
         const result = controls(setting);
@@ -64,9 +70,10 @@ $('focus').onclick = focusGame;
 $('enabled').onchange = ()=>controls({action:'enabled',value:$('enabled').checked});
 $('team').onchange = ()=>controls({action:'team',value:+$('team').value});
 $('ufoMode').onchange = ()=>controls({action:'ufoMode',value:+$('ufoMode').value});
+$('grazeMode').onchange = ()=>controls({action:'grazeMode',value:+$('grazeMode').value});
 $('strength').onchange = ()=>{controls({action:'preset',value:$('strength').value});syncParameters();};
 $('autoBomb').onchange = ()=>controls({action:'autoBomb',value:$('autoBomb').checked});
-for (const id of ['enabled', 'team', 'ufoMode', 'strength', 'autoBomb']) {
+for (const id of ['enabled', 'team', 'ufoMode', 'grazeMode', 'strength', 'autoBomb']) {
     $(id).addEventListener('change', event => {
         const setting = event.currentTarget;
         const current = session;

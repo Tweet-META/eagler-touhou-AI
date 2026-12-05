@@ -10,6 +10,8 @@ async function request(action='status',extra={}){
     $('enabled').checked=s.enabled;$('strength').value=s.strength;$('team').value=String(s.team);
     $('ufoSystem').hidden=!state.systems?.includes('ufo');
     $('ufoMode').value=String(s.ufoMode??0);
+    $('grazeSystem').hidden=!state.systems?.includes('graze');
+    $('grazeMode').value=String(s.grazeMode??1);
     for(const input of document.querySelectorAll('input[type=range]')){
       input.value=s[input.id];
       document.querySelector(`output[for="${input.id}"]`).textContent=input.id==='switchWeight'?Number(input.value).toFixed(3):input.value;
@@ -22,6 +24,7 @@ $('enabled').onchange=()=>request('enabled',{value:$('enabled').checked});
 $('strength').onchange=()=>request('preset',{value:$('strength').value});
 $('team').onchange=()=>request('team',{value:Number($('team').value)});
 $('ufoMode').onchange=()=>request('ufoMode',{value:Number($('ufoMode').value)});
+$('grazeMode').onchange=()=>request('grazeMode',{value:Number($('grazeMode').value)});
 for(const input of document.querySelectorAll('input[type=range]'))
   input.oninput=()=>request('parameter',{key:input.id,value:Number(input.value)});
 request();setInterval(()=>request(),1000);

@@ -45,6 +45,14 @@ struct AttackTarget {
     Vec2 position{},velocity{};
     float halfWidth=16,value=1;
 };
+struct GrazeTarget {
+    Vec2 position{},velocity{},extent{};
+    float dwellReward=0,approachWeight=0;
+    int framesToDrop=0; // 0 once this bullet's item has already dropped.
+    bool circular=false,firstGraze=false;
+    bool contains(Vec2 player,int frame) const;
+    float gap(Vec2 player,int frame) const;
+};
 struct CollectionTrack {
     static constexpr int MaxFrames=24;
     std::array<Vec2, MaxFrames+1> positions{};
@@ -61,6 +69,8 @@ struct World {
     std::size_t pickupCount=0;
     const AttackTarget* targets=nullptr;
     std::size_t targetCount=0;
+    const GrazeTarget* grazeTargets=nullptr;
+    std::size_t grazeTargetCount=0;
     // Collection exclusion zones remain active during player invulnerability.
     const CollectionTrack* collectionBarriers=nullptr;
     std::size_t collectionBarrierCount=0;
@@ -108,7 +118,8 @@ struct Result {
 // Scratch vectors are reserved once; normal decide() calls do not allocate.
 class Planner {
 public:
-    static constexpr int MaxHorizon=CollectionTrack::MaxFrames, MaxBeam=16, MaxHazards=4096, MaxPickups=32, MaxTargets=8, MaxCollectionBarriers=16;
+    static constexpr int MaxHorizon=CollectionTrack::MaxFrames, MaxBeam=16, MaxHazards=4096, MaxPickups=32;
+    static constexpr int MaxTargets=8, MaxCollectionBarriers=16, MaxGrazeTargets=8;
     explicit Planner(Settings settings={});
     void configure(Settings settings);
     const Settings& settings() const { return config_; }
@@ -125,6 +136,7 @@ private:
         std::uint32_t first=0,last=0;
         std::uint32_t ordinal=0;
         std::uint32_t collected=0;
+        std::array<std::uint8_t, MaxGrazeTargets> grazeFrames{};
         bool systemCollected=false;
         float cost=0,margin=10000;
     };

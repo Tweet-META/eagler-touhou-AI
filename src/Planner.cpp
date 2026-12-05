@@ -124,6 +124,21 @@ float edgeCost(Vec2 p,Bounds b,float range){
 }
 }
 
+bool GrazeTarget::contains(Vec2 player,int frame) const {
+    const Vec2 delta=sub(player,add(position,mul(velocity,float(frame))));
+    if(circular)return length2(delta)<extent.x*extent.x;
+    return std::abs(delta.x)<=extent.x&&std::abs(delta.y)<=extent.y;
+}
+
+float GrazeTarget::gap(Vec2 player,int frame) const {
+    const Vec2 delta=sub(player,add(position,mul(velocity,float(frame))));
+    if(circular){
+        const float distance2=length2(delta);
+        return distance2<=extent.x*extent.x?0.f:std::sqrt(distance2)-extent.x;
+    }
+    return std::max({0.f,std::abs(delta.x)-extent.x,std::abs(delta.y)-extent.y});
+}
+
 Planner::Planner(Settings settings){
     entries_.reserve(MaxHazards);order_.reserve(MaxHazards);tree_.reserve(MaxHazards*2);
     beam_.reserve(MaxBeam);next_.reserve(MaxBeam);candidates_.reserve(MaxBeam*18);
@@ -206,6 +221,7 @@ Result Planner::decide(const World& w){
        ((w.committedAction&Up)&&(w.committedAction&Down))||
        p.position.x<b.left||p.position.x>b.right||p.position.y<b.top||p.position.y>b.bottom||
        (w.hazardCount&&!w.hazards)||(w.pickupCount&&!w.pickups)||(w.targetCount&&!w.targets)||
+       (w.grazeTargetCount&&!w.grazeTargets)||w.grazeTargetCount>MaxGrazeTargets||
        (w.collectionBarrierCount&&!w.collectionBarriers)||w.collectionBarrierCount>MaxCollectionBarriers){
         result.flags=InvalidWorld;previous_=0;return result;
     }
@@ -218,6 +234,14 @@ Result Planner::decide(const World& w){
         if(!validTrack(w.collectionBarriers[i])){result.flags=InvalidWorld;return result;}
     }
     if(w.collectionTarget&&!validTrack(*w.collectionTarget)){result.flags=InvalidWorld;return result;}
+    const GrazeTarget* grazePursuit=nullptr;
+    for(std::size_t i=0;i<w.grazeTargetCount;++i){
+        const auto& target=w.grazeTargets[i];
+        if(!finite(target.position)||!finite(target.velocity)||!finite(target.extent)||
+           target.extent.x<=0||target.extent.y<=0||!finite(target.dwellReward)||target.dwellReward<0||
+           !finite(target.approachWeight)||target.approachWeight<0){result.flags=InvalidWorld;return result;}
+        if(target.approachWeight>0)grazePursuit=&target;
+    }
     const auto pickupCount=std::min<std::size_t>(w.pickupCount,MaxPickups);
     const auto targetCount=std::min<std::size_t>(w.targetCount,MaxTargets);
     const bool objectives=(pickupCount&&(c.pickupWeight>0||c.pickupApproachWeight>0))||
@@ -327,6 +351,24 @@ Result Planner::decide(const World& w){
                         r.systemCollected=gap<=0;
                         r.cost+=.20f*std::max(0.f,gap);
                     }
+                    // Graze can rank a safe route. It never relaxes collision or invulnerability checks.
+                    if(w.grazeTargetCount&&time>p.invulnerableFrames&&margin>5){
+                        float reward=0;
+                        for(std::size_t j=0;j<w.grazeTargetCount;++j){
+                            const auto& target=w.grazeTargets[j];
+                            if(!target.contains(to,time))continue;
+                            const int contact=++r.grazeFrames[j];
+                            reward+=target.dwellReward;
+                            if(contact==1&&target.firstGraze)reward+=.45f;
+                            if(contact==target.framesToDrop)reward+=1.6f;
+                        }
+                        const float safety=std::min(1.f,(margin-5.f)/7.f);
+                        r.cost-=safety*std::min(reward,1.8f);
+                        if(grazePursuit){
+                            const float progress=grazePursuit->gap(r.p,time)-grazePursuit->gap(to,time);
+                            r.cost-=safety*grazePursuit->approachWeight*progress;
+                        }
+                    }
                     r.margin=std::min(r.margin,margin);
                     r.cost+=c.dangerWeight/(std::max(.1f,margin)+2);
                     r.cost+=c.densityWeight*density;
@@ -369,6 +411,7 @@ Result Planner::decide(const World& w){
                 // Keep first-input diversity: two nearby endpoints may require
                 // different immediate actions to survive the next replanning.
                 if(candidate.first==selected.first&&candidate.collected==selected.collected&&
+                   (!w.grazeTargetCount||candidate.grazeFrames==selected.grazeFrames)&&
                    candidate.systemCollected==selected.systemCollected&&length2(sub(candidate.p,selected.p))<c.mergeDistance*c.mergeDistance){duplicate=true;break;}
             }
             if(!duplicate)next_.push_back(candidate);
